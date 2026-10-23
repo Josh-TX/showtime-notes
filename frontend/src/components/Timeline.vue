@@ -713,3 +713,11 @@ onUnmounted(() => {
   cursor: pointer;
 }
 </style>
+
+<style scoped>
+@media (max-width: 480px) {
+  .seek-btn {
+    display: none;
+  }
+}
+</style>
