@@ -11,6 +11,7 @@ const MAX_PEAK_SECONDS = 13
 const OFFSETS = Array.from({ length: WINDOW_SECONDS }, (_, i) => WINDOW_SECONDS - i)
 const MARKER_STEP_SECONDS = 2
 
+defineProps<{ hideButton?: boolean }>()
 const store = useShowStore()
 const dialog = ref<HTMLDialogElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
@@ -195,6 +196,7 @@ function onDialogClose(): void {
   cancelAnimationFrame(rafId)
 }
 onBeforeUnmount(onDialogClose)
+defineExpose({ openModal })
 
 async function start(offsetSeconds: number): Promise<void> {
   if (!canStart.value) return
@@ -213,7 +215,7 @@ async function start(offsetSeconds: number): Promise<void> {
 </script>
 
 <template>
-  <button @click="openModal">New Recording</button>
+  <button v-if="!hideButton" @click="openModal">New Recording</button>
 
   <dialog ref="dialog" class="recording-modal" @click.self="closeModal" @close="onDialogClose">
     <div class="modal-header">

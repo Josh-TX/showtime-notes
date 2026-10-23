@@ -1,15 +1,23 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api } from '../api'
 import { useShowStore } from '../store/show'
+import { ui } from '../store/ui'
 import SyncArrows from './SyncArrows.vue'
+import NewRecordingModal from './NewRecordingModal.vue'
 import ProcessingGears from './ProcessingGears.vue'
 import type { SongSummary } from '../types'
 
 const store = useShowStore()
+// transitions only run for user-driven open/close, not when crossing the small breakpoint
+const animate = ref(false)
+watch(() => ui.isSmall, () => (animate.value = false), { flush: 'sync' })
+watch(() => ui.menuOpen, () => (animate.value = true), { flush: 'sync' })
+const recModal = ref<InstanceType<typeof NewRecordingModal> | null>(null)
 
 function select(song: SongSummary): void {
   store.selectSong(song.id)
+  ui.menuOpen = false
 }
 
 const listEl = ref<HTMLElement | null>(null)
@@ -81,7 +89,9 @@ function targetSyncColor(): string {
 </script>
 
 <template>
-  <div class="song-menu">
+  <div class="song-menu" :class="{ small: ui.isSmall, open: ui.menuOpen, animate }">
+    <div class="backdrop" @click="ui.menuOpen = false" />
+    <div class="menu-panel">
     <div ref="listEl" class="song-list" :class="{ reordering: dragId }">
       <div
         v-for="song in store.show?.songs ?? []"
@@ -104,7 +114,12 @@ function targetSyncColor(): string {
         </div>
         <span class="drag-handle" title="Drag to reorder" @pointerdown="startDrag($event, song)">⠿</span>
       </div>
+      <div class="new-rec-row">
+        <span class="new-rec-link" @click="recModal?.openModal()">New Recording</span>
+      </div>
     </div>
+    </div>
+    <NewRecordingModal ref="recModal" hide-button />
     <div
       v-if="dragSong"
       class="song-row ghost"
@@ -126,6 +141,62 @@ function targetSyncColor(): string {
   flex-direction: column;
   border-right: 1px solid #333;
   overflow: hidden;
+}
+.menu-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.backdrop {
+  display: none;
+}
+.song-menu.small {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  border-right: none;
+  overflow: visible;
+  pointer-events: none;
+  visibility: hidden;
+}
+.song-menu.small.animate {
+  transition: visibility 0s linear 200ms;
+}
+.song-menu.small.open {
+  pointer-events: auto;
+  visibility: visible;
+  transition-delay: 0s;
+}
+.song-menu.small .backdrop {
+  display: block;
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  opacity: 0;
+}
+.song-menu.animate .backdrop {
+  transition: opacity 200ms;
+}
+.song-menu.small.open .backdrop {
+  opacity: 1;
+}
+.song-menu.small .menu-panel {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 75%;
+  flex: none;
+  background: #111;
+  border-right: 1px solid #333;
+  transform: translateX(-100%);
+}
+.song-menu.animate .menu-panel {
+  transition: transform 200ms;
+}
+.song-menu.small.open .menu-panel {
+  transform: none;
 }
 .song-list {
   display: flex;
@@ -217,5 +288,17 @@ function targetSyncColor(): string {
   50% {
     opacity: 0.3;
   }
+}
+.new-rec-row {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0.5rem;
+}
+.new-rec-link {
+  color: #6aa9ff;
+  cursor: pointer;
+}
+.new-rec-link:hover {
+  text-decoration: underline;
 }
 </style>

@@ -74,6 +74,11 @@ function join(): void {
   overflow: hidden;
   border-bottom: 1px solid #333;
 }
+@media (max-width: 768px) {
+  .upper {
+    grid-template-columns: 1fr;
+  }
+}
 .lower {
   flex: 1 1 50%;
   overflow: hidden;
