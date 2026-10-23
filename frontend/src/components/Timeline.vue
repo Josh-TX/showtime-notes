@@ -8,7 +8,7 @@ import RadioButtonGroup from './RadioButtonGroup.vue'
 import TimelineNotes from './TimelineNotes.vue'
 import { PositionSmoother, type BarState } from './smoothing'
 import ScaleBar from './ScaleBar.vue'
-import { isZoomWheel, useTimelineZoom } from './useTimelineZoom'
+import { isPinchTouch, isZoomWheel, useTimelineZoom } from './useTimelineZoom'
 import { PEAKS_PER_SECOND, computeTiles, drawWaveformTile, prepareTile } from './timelineDraw'
 
 const CONFIDENCE_BAR_ALPHA = 0.7
@@ -190,6 +190,7 @@ function tick(): void {
 // Direct user scroll input (wheel, touch, scrollbar drag) turns auto-scroll off; programmatic scrollLeft doesn't.
 function onUserScroll(event?: Event): void {
   if (event instanceof WheelEvent && isZoomWheel(event)) return
+  if (event && isPinchTouch(event)) return
   autoScroll.value = false
 }
 function onContainerPointerDown(event: PointerEvent): void {
@@ -568,6 +569,7 @@ onUnmounted(() => {
   width: 100%;
   height: 100%;
   overflow-x: scroll;
+  touch-action: pan-x;
   overflow-y: hidden;
   position: relative;
 }

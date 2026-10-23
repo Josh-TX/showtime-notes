@@ -4,7 +4,7 @@ import { useShowStore } from '../store/show'
 import { clientSettings } from '../store/clientSettings'
 import TimelineNotes from './TimelineNotes.vue'
 import ScaleBar from './ScaleBar.vue'
-import { isZoomWheel, useTimelineZoom } from './useTimelineZoom'
+import { isPinchTouch, isZoomWheel, useTimelineZoom } from './useTimelineZoom'
 import { computeTiles, drawLoudnessTile, prepareTile, stretchLoudness } from './timelineDraw'
 
 const LIVE_PEAKS_PER_SECOND = 50
@@ -76,6 +76,7 @@ watch(followLive, scrollToLive)
 // the container itself (its scrollbar), so clicking the timeline keeps following.
 function stopFollowing(event?: Event): void {
   if (event instanceof WheelEvent && isZoomWheel(event)) return
+  if (event && isPinchTouch(event)) return
   followLive.value = false
 }
 
@@ -163,6 +164,7 @@ onUnmounted(() => resizeObserver?.disconnect())
 .timeline-container {
   flex: 1;
   overflow-x: scroll;
+  touch-action: pan-x;
   overflow-y: hidden;
   position: relative;
 }
