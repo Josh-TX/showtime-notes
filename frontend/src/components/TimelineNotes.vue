@@ -94,11 +94,19 @@ watch(
 let removeDropHandler: (() => void) | undefined
 onMounted(() => {
   removeDropHandler = addNoteDropHandler(onDrop)
-  layer.value?.parentElement?.addEventListener('contextmenu', onTimelineContextMenu)
+  const parent = layer.value?.parentElement
+  parent?.addEventListener('contextmenu', onTimelineContextMenu)
+  parent?.addEventListener('pointerdown', onTapDown)
+  parent?.addEventListener('pointerup', onTapUp)
+  parent?.addEventListener('click', onTapClick)
 })
 onBeforeUnmount(() => {
   removeDropHandler?.()
-  layer.value?.parentElement?.removeEventListener('contextmenu', onTimelineContextMenu)
+  const parent = layer.value?.parentElement
+  parent?.removeEventListener('contextmenu', onTimelineContextMenu)
+  parent?.removeEventListener('pointerdown', onTapDown)
+  parent?.removeEventListener('pointerup', onTapUp)
+  parent?.removeEventListener('click', onTapClick)
   cancelAnimationFrame(frameHandle)
 })
 
@@ -108,6 +116,7 @@ function onPress(e: PointerEvent, note: TimelineNote): void {
     id: note.id,
     text: note.text,
     color: note.color,
+    onDoubleTap: (x, y) => (menu.value = { noteId: note.id, x, y }),
     trash: {
       label: 'delete from timeline',
       run: () => store.selectedSong && api.deleteTimelineNote(store.selectedSong.id, note.id),
@@ -123,13 +132,63 @@ function onContextMenu(e: MouseEvent, note: TimelineNote): void {
 function onTimelineContextMenu(e: MouseEvent): void {
   if (e.defaultPrevented) return // a note handled it
   e.preventDefault()
+  openNewNoteMenu(e.clientX, e.clientY)
+}
+
+// Double-click (mouse) / double-tap (touch) on empty timeline does the same as right-click.
+// Detected from pointer events so it behaves the same for every pointer type.
+const DOUBLE_TAP_MS = 350
+const TAP_SLOP_PX = 12
+let tapDown: { id: number; x: number; y: number } | null = null
+let pendingOpen: { x: number; y: number } | null = null
+let lastTap: { type: string; time: number; x: number; y: number } | null = null
+
+function onTapDown(e: PointerEvent): void {
+  tapDown = e.isPrimary ? { id: e.pointerId, x: e.clientX, y: e.clientY } : null
+  if (!e.isPrimary) lastTap = null // multi-touch (pinch)
+}
+
+function onTapUp(e: PointerEvent): void {
+  const down = tapDown
+  tapDown = null
+  if (!down || down.id !== e.pointerId || e.button > 0) return
+  if ((e.target as Element).closest('.timeline-note, .note-menu')) {
+    lastTap = null
+    return
+  }
+  if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > TAP_SLOP_PX) {
+    lastTap = null // drag/scroll, not a tap
+    return
+  }
+  const prev = lastTap
+  if (
+    prev &&
+    prev.type === e.pointerType &&
+    e.timeStamp - prev.time < DOUBLE_TAP_MS &&
+    Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < TAP_SLOP_PX * 3
+  ) {
+    lastTap = null
+    // open on the click that follows: the browser's synthesized mousedown would steal the input's focus
+    pendingOpen = { x: e.clientX, y: e.clientY }
+    return
+  }
+  lastTap = { type: e.pointerType, time: e.timeStamp, x: e.clientX, y: e.clientY }
+}
+
+function onTapClick(): void {
+  const open = pendingOpen
+  pendingOpen = null
+  if (open) openNewNoteMenu(open.x, open.y)
+}
+
+function openNewNoteMenu(clientX: number, clientY: number): void {
   const rect = layer.value?.getBoundingClientRect()
   if (!rect || !store.selectedSong || noteDrag.active) return
-  const timeSeconds = (e.clientX - rect.left - props.startWidthPx) / props.pixelsPerSecond
+  const timeSeconds = (clientX - rect.left - props.startWidthPx) / props.pixelsPerSecond
   if (timeSeconds < 0 || timeSeconds > store.maxNoteSeconds) return
-  const y = Math.min(Math.max(e.clientY - rect.top - NOTE_HEIGHT / 2, 0), rect.height - NOTE_HEIGHT)
+  const y = Math.min(Math.max(clientY - rect.top - NOTE_HEIGHT / 2, 0), rect.height - NOTE_HEIGHT)
   // menu sits just below the draft chip so the chip stays visible
-  menu.value = { noteId: null, place: { timeSeconds, y }, x: e.clientX, y: rect.top + y + NOTE_HEIGHT + 1 }
+  menu.value = { noteId: null, place: { timeSeconds, y }, x: clientX, y: rect.top + y + NOTE_HEIGHT + 1 }
 }
 
 function isDragged(note: TimelineNote): boolean {

@@ -10,6 +10,7 @@ export interface DragItem {
   text: string
   color: NoteColor
   onDropped?: () => void // called once the drop landed on a valid spot
+  onDoubleTap?: (x: number, y: number) => void // double-click / double-tap on the note (a press that never became a drag)
   trash?: { label: string; run: () => void } // present when the source can be deleted by dropping on the trash bubble
 }
 
@@ -52,9 +53,25 @@ function onPointerMove(e: PointerEvent): void {
   if (!noteDrag.active && Math.hypot(e.clientX - pressX, e.clientY - pressY) >= DRAG_START_DISTANCE_PX) activate()
 }
 
-function onPointerUp(): void {
-  if (noteDrag.active) for (const handler of dropHandlers) if (handler()) break
+// Two quick presses on the same note that never turned into drags
+const DOUBLE_TAP_MS = 350
+const DOUBLE_TAP_SLOP_PX = 30
+let lastTap: { key: string; time: number; x: number; y: number } | null = null
+
+function onPointerUp(e: PointerEvent): void {
+  const item = noteDrag.item
+  let doubleTap = false
+  if (noteDrag.active) {
+    lastTap = null
+    for (const handler of dropHandlers) if (handler()) break
+  } else if (item?.onDoubleTap) {
+    const key = item.favoriteId ?? item.id ?? ''
+    const prev = lastTap
+    doubleTap = !!prev && prev.key === key && e.timeStamp - prev.time < DOUBLE_TAP_MS && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < DOUBLE_TAP_SLOP_PX
+    lastTap = doubleTap ? null : { key, time: e.timeStamp, x: e.clientX, y: e.clientY }
+  }
   endNoteDrag()
+  if (doubleTap) item?.onDoubleTap?.(e.clientX, e.clientY)
 }
 
 function onKeyDown(e: KeyboardEvent): void {

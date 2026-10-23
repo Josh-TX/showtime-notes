@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../api'
 import { useShowStore } from '../store/show'
-import { clearNoteEdit, noteEdit, type NotePlace } from '../store/noteEdit'
+import { clearNoteEdit, noteEdit, setNoteEditApplier, type NotePlace } from '../store/noteEdit'
 import ColorPicker from './ColorPicker.vue'
 import type { NoteColor } from '../types'
 
@@ -86,6 +86,16 @@ function setColor(c: NoteColor): void {
   save()
 }
 
+function apply(newText: string, newColor: NoteColor): void {
+  text.value = newText
+  color.value = newColor
+  noteEdit.text = newText
+  noteEdit.color = newColor
+  clearTimeout(timer)
+  timer = undefined
+  save()
+}
+
 function close(): void {
   if (timer !== undefined) {
     clearTimeout(timer)
@@ -108,7 +118,25 @@ function remove(): void {
 }
 
 function onOutsidePointerDown(e: PointerEvent): void {
-  if (!menu.value?.contains(e.target as Node)) close()
+  if (menu.value?.contains(e.target as Node)) return
+  // one-click apply: a left-click on a favorite edits this note instead of dismissing the menu
+  if (props.kind === 'timeline' && e.button === 0 && (e.target as Element).closest('.fav')) return
+  // touch: dismiss only on a tap; a scroll/drag ends in pointercancel or moves too far
+  if (e.pointerType === 'touch') {
+    touchStart = { id: e.pointerId, x: e.clientX, y: e.clientY }
+    return
+  }
+  close()
+}
+const TAP_SLOP_PX = 10
+let touchStart: { id: number; x: number; y: number } | null = null
+function onOutsidePointerUp(e: PointerEvent): void {
+  const start = touchStart
+  touchStart = null
+  if (start && start.id === e.pointerId && Math.hypot(e.clientX - start.x, e.clientY - start.y) < TAP_SLOP_PX) close()
+}
+function onOutsidePointerCancel(): void {
+  touchStart = null
 }
 function onKeyDown(e: KeyboardEvent): void {
   if (e.key === 'Escape') close()
@@ -116,9 +144,13 @@ function onKeyDown(e: KeyboardEvent): void {
 
 onMounted(() => {
   window.addEventListener('pointerdown', onOutsidePointerDown, true)
+  window.addEventListener('pointerup', onOutsidePointerUp, true)
+  window.addEventListener('pointercancel', onOutsidePointerCancel, true)
   window.addEventListener('keydown', onKeyDown)
+  if (props.kind === 'timeline') setNoteEditApplier(apply)
   nextTick(() => {
-    input.value?.focus()
+    // touch devices: skip auto-focus so the on-screen keyboard doesn't pop up uninvited
+    if (!window.matchMedia('(pointer: coarse)').matches) input.value?.focus()
     const el = menu.value
     if (!el) return
     pos.value = {
@@ -129,7 +161,10 @@ onMounted(() => {
 })
 onUnmounted(() => {
   window.removeEventListener('pointerdown', onOutsidePointerDown, true)
+  window.removeEventListener('pointerup', onOutsidePointerUp, true)
+  window.removeEventListener('pointercancel', onOutsidePointerCancel, true)
   window.removeEventListener('keydown', onKeyDown)
+  setNoteEditApplier(null)
   clearNoteEdit()
 })
 </script>

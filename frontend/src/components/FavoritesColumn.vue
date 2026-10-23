@@ -4,7 +4,7 @@ import { api } from '../api'
 import { addNoteDropHandler, beginNoteDrag, noteDrag } from '../store/noteDrag'
 import NoteChip from './NoteChip.vue'
 import NoteContextMenu from './NoteContextMenu.vue'
-import { noteEdit, type NotePlace } from '../store/noteEdit'
+import { applyToNoteEdit, noteEdit, oneClickApply, type NotePlace } from '../store/noteEdit'
 import type { FavoriteNote } from '../types'
 
 // One scrollable column of favorites: a drop target (insert at the pointer) and a drag source (reorder, or onto
@@ -48,12 +48,34 @@ let removeDropHandler: (() => void) | undefined
 onMounted(() => (removeDropHandler = addNoteDropHandler(onDrop)))
 onBeforeUnmount(() => removeDropHandler?.())
 
+// One-click apply happens on release of a stationary press, so touch-scrolling the column doesn't apply anything
+// (a scroll ends in pointercancel instead of pointerup).
+function applyOnTap(e: PointerEvent, note: FavoriteNote): void {
+  const { pointerId, clientX, clientY } = e
+  const stop = (): void => {
+    window.removeEventListener('pointerup', onUp, true)
+    window.removeEventListener('pointercancel', stop, true)
+  }
+  function onUp(up: PointerEvent): void {
+    if (up.pointerId !== pointerId) return
+    stop()
+    if (Math.hypot(up.clientX - clientX, up.clientY - clientY) < 10) applyToNoteEdit(note.text, note.color)
+  }
+  window.addEventListener('pointerup', onUp, true)
+  window.addEventListener('pointercancel', stop, true)
+}
+
 function onPress(e: PointerEvent, note: FavoriteNote): void {
+  if (oneClickApply.value) {
+    if (e.button === 0) applyOnTap(e, note)
+    return
+  }
   beginNoteDrag(e, e.currentTarget as HTMLElement, {
     id: null,
     favoriteId: note.id,
     text: note.text,
     color: note.color,
+    onDoubleTap: (x, y) => (menu.value = { noteId: note.id, x, y }),
     trash: { label: 'delete from favorites', run: () => api.deleteFavorite(note.id) },
   })
 }
@@ -92,7 +114,7 @@ function isDragged(note: FavoriteNote): boolean {
         <NoteChip
           :ref="(c) => (chipEls[i] = (c as any)?.$el)"
           class="fav"
-          :class="{ 'menu-open': menu?.noteId === note.id }"
+          :class="{ 'menu-open': menu?.noteId === note.id, applying: oneClickApply }"
           :text="isEditing(note) ? noteEdit.text : note.text"
           :color="isEditing(note) ? noteEdit.color : note.color"
           :source="isDragged(note)"
@@ -133,6 +155,13 @@ function isDragged(note: FavoriteNote): boolean {
 }
 .fav.menu-open {
   box-shadow: 0 0 8px 2px rgba(0, 229, 255, 0.4);
+}
+.fav.applying {
+  cursor: pointer;
+  touch-action: pan-y; /* not draggable here, so let a touch scroll the column */
+}
+.fav.applying:hover {
+  box-shadow: 0 0 8px 2px rgba(46, 139, 255, 0.5);
 }
 .insert-line {
   flex: none;
