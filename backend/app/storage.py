@@ -61,6 +61,12 @@ def delete_song(song_id: str) -> None:
         shutil.rmtree(d)
 
 
+def copy_song_files(src_id: str, dst_id: str) -> None:
+    import shutil
+
+    shutil.copytree(song_dir(src_id), song_dir(dst_id))
+
+
 def save_peaks(song_id: str, vocals: list[float], novocals: list[float]) -> None:
     peaks_path(song_id).write_text(json.dumps({"vocals": vocals, "novocals": novocals}))
 

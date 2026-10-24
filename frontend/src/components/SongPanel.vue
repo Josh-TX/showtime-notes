@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { api } from '../api'
 import { useShowStore } from '../store/show'
+import DuplicateSongModal from './DuplicateSongModal.vue'
 import SyncArrows from './SyncArrows.vue'
 import TimelineNotesPanel from './TimelineNotesPanel.vue'
 
@@ -10,6 +11,7 @@ const LIVE_PEAKS_PER_SECOND = 20
 const store = useShowStore()
 const freeNotes = ref('')
 const recordingName = ref('')
+const duplicateModal = ref<InstanceType<typeof DuplicateSongModal> | null>(null)
 let saveTimer: number | undefined
 let nameTimer: number | undefined
 
@@ -76,6 +78,11 @@ async function renameSong(): Promise<void> {
   await api.renameSong(song.id, name)
 }
 
+function duplicateSong(): void {
+  const song = store.selectedSong
+  if (song) duplicateModal.value?.openModal(song.id, song.name)
+}
+
 async function deleteSong(): Promise<void> {
   const song = store.selectedSong
   if (!song) return
@@ -129,6 +136,14 @@ async function toggleSync(): Promise<void> {
         <h2>{{ store.selectedSong.name }}</h2>
         <div class="title-actions">
           <button class="rename-btn" @click="renameSong">Rename</button>
+          <button
+            class="rename-btn"
+            :disabled="!['ready', 'syncing'].includes(store.selectedSong.status)"
+            :title="['ready', 'syncing'].includes(store.selectedSong.status) ? '' : 'Song must be ready to duplicate'"
+            @click="duplicateSong"
+          >
+            Duplicate
+          </button>
           <button class="delete-btn" @click="deleteSong">Delete</button>
         </div>
       </div>
@@ -152,6 +167,7 @@ async function toggleSync(): Promise<void> {
     <TimelineNotesPanel v-if="['recording', 'ready', 'syncing'].includes(store.selectedSong.status)" />
   </div>
   <div class="song-panel empty" v-else>Select a song</div>
+  <DuplicateSongModal ref="duplicateModal" />
 </template>
 
 <style scoped>

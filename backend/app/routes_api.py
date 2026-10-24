@@ -6,7 +6,7 @@ from pydantic import Field
 
 from . import recording, storage, sync_service
 from .audio_buffer import LIVE_PEAKS_PER_SECOND
-from .models import AcquireMode, ApiModel, FavoriteNote, NoteColor, Song, TimelineNote
+from .models import AcquireMode, ApiModel, FavoriteNote, NoteColor, Song, SongStatus, TimelineNote
 from .state import state
 
 router = APIRouter(prefix="/api")
@@ -73,6 +73,36 @@ async def rename_song(song_id: str, body: RenameBody):
     song.name = body.name
     await state.save_and_broadcast_song(song)
     return song.model_dump(by_alias=True)
+
+
+class DuplicateBody(ApiModel):
+    name: str
+
+
+@router.post("/songs/{song_id}/duplicate")
+async def duplicate_song(song_id: str, body: DuplicateBody):
+    song = _song_or_404(song_id)
+    if song.status not in (SongStatus.READY, SongStatus.SYNCING):
+        raise HTTPException(409, "only ready or syncing songs can be duplicated")
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(400, "name must not be empty")
+    new_id = uuid.uuid4().hex[:12]
+    storage.copy_song_files(song_id, new_id)
+    copy = song.model_copy(
+        deep=True,
+        update={
+            "id": new_id,
+            "name": name,
+            "status": SongStatus.READY,
+            "timeline_notes": [n.model_copy(update={"id": uuid.uuid4().hex[:12]}) for n in song.timeline_notes],
+        },
+    )
+    state.song_order.insert(state.song_order.index(song_id) + 1, new_id)
+    await state.save_and_broadcast_song(copy)
+    state.persist_show()
+    await state.broadcast_show()
+    return copy.model_dump(by_alias=True)
 
 
 @router.delete("/songs/{song_id}")

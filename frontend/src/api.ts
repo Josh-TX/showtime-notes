@@ -20,6 +20,7 @@ export const api = {
   audioUrl: (id: string, stem: 'original' | 'vocals' | 'novocals') => `/api/songs/${id}/audio/${stem}`,
 
   renameSong: (id: string, name: string) => request<Song>('POST', `/songs/${id}/rename`, { name }),
+  duplicateSong: (id: string, name: string) => request<Song>('POST', `/songs/${id}/duplicate`, { name }),
   deleteSong: (id: string) => request<void>('DELETE', `/songs/${id}`),
   reorderSongs: (songIds: string[]) => request<void>('POST', '/songs/reorder', { songIds }),
   setFreeNotes: (id: string, text: string) => request<Song>('PUT', `/songs/${id}/free-notes`, { text }),
