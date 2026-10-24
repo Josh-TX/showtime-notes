@@ -13,10 +13,10 @@ AUDIO_HEADER_FORMAT = "<II"  # seq: uint32, timestamp: uint32
 AUDIO_HEADER_BYTES = 8
 
 # -- rolling buffer --
-ROLLING_BUFFER_SECONDS = 13.0  # recording can start up to 12s back; extra second absorbs click latency
+ROLLING_BUFFER_SECONDS = 61.0  # recording can start up to 60s back; extra second absorbs click latency
 
 # -- recording --
-RECORDING_MAX_SECONDS = 20 * 60
+RECORDING_MAX_SECONDS = 30 * 60
 
 # -- persisted audio --
 # libsndfile has no direct bitrate setting; for CBR mono this level yields 96 kbps (0 = max bitrate, <1)

@@ -2,14 +2,36 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { api } from '../api'
 import { useShowStore } from '../store/show'
+import { ui } from '../store/ui'
 import { ws } from '../ws'
 import { shape } from './timelineDraw'
 
-const WINDOW_SECONDS = 12
+const SHORT_WINDOW_SECONDS = 12
+const FULL_WINDOW_SECONDS = 60
 const CLOCK_TICK_MS = 100
-const MAX_PEAK_SECONDS = 13
-const OFFSETS = Array.from({ length: WINDOW_SECONDS }, (_, i) => WINDOW_SECONDS - i)
-const MARKER_STEP_SECONDS = 2
+const MAX_PEAK_SECONDS = 61
+const BUTTON_COUNT = 12
+const EXAMPLE_SONG_NAMES = [
+  'The Muffin Man',
+  'Yankee Doodle',
+  'Twinkle, Twinkle, Little Star',
+  'Old MacDonald Had a Farm',
+  'Row, Row, Row Your Boat',
+  'The Wheels on the Bus',
+  'Itsy Bitsy Spider',
+  'Mary Had a Little Lamb',
+  'London Bridge Is Falling Down',
+  'Baa, Baa, Black Sheep',
+  'Pop Goes the Weasel',
+  'Hickory Dickory Dock',
+  'Three Blind Mice',
+  'Ring Around the Rosie',
+  'The Hairbrush Song',
+  'Dance of the Cucumber',
+  'The Water Buffalo Song',
+  'The Water Buffalo Song',
+  'The Water Buffalo Song'
+]
 
 defineProps<{ hideButton?: boolean }>()
 const store = useShowStore()
@@ -19,6 +41,19 @@ const name = ref('')
 const starting = ref(false)
 const nowMs = ref(Date.now())
 const hoveredAgo = ref<number | null>(null)
+const showFull = ref(false)
+const placeholder = ref('')
+
+// short view: 12 one-second buttons over 12s; full view: 12 five-second buttons over the whole 60s buffer
+const windowSeconds = computed(() => (showFull.value ? FULL_WINDOW_SECONDS : SHORT_WINDOW_SECONDS))
+const buttonStepSeconds = computed(() => windowSeconds.value / BUTTON_COUNT)
+const markerStepSeconds = computed(() => (showFull.value ? 10 : 2))
+// on small viewports only every other button is shown (2s ago, 4s ago, ...; or 10s, 20s, ... in the full view)
+const offsets = computed(() => {
+  const step = buttonStepSeconds.value
+  const all = Array.from({ length: BUTTON_COUNT }, (_, i) => windowSeconds.value - i * step)
+  return ui.isSmall ? all.filter((s) => s % (2 * step) === 0) : all
+})
 
 interface Preview {
   endTsMs: number
@@ -121,8 +156,10 @@ function draw(): void {
   const labelH = 16
   const barsH = h - labelH
   const now = Date.now()
-  const lo = now - WINDOW_SECONDS * 1000
-  const xOf = (t: number) => ((t - lo) / (WINDOW_SECONDS * 1000)) * w
+  const windowS = windowSeconds.value
+  const markerStep = markerStepSeconds.value
+  const lo = now - windowS * 1000
+  const xOf = (t: number) => ((t - lo) / (windowS * 1000)) * w
 
   const p = preview.value
   if (p && p.peaks.length > 0) {
@@ -139,10 +176,11 @@ function draw(): void {
     }
   }
 
-  ctx.strokeStyle = '#2a2a30'
+  ctx.strokeStyle = '#555'
   ctx.lineWidth = 1
-  for (let i = 1; i < WINDOW_SECONDS; i += MARKER_STEP_SECONDS) {
-    const x = Math.round((i / WINDOW_SECONDS) * w) + 0.5
+  // the faint in-between lines mark the buttons hidden on small viewports
+  for (let i = markerStep / 2; !ui.isSmall && i < windowS; i += markerStep) {
+    const x = Math.round((i / windowS) * w) + 0.5
     ctx.beginPath()
     ctx.moveTo(x, 0)
     ctx.lineTo(x, h - labelH)
@@ -154,18 +192,18 @@ function draw(): void {
   ctx.font = '11px sans-serif'
   ctx.lineWidth = 1
   ctx.textBaseline = 'bottom'
-  for (let i = 0; i <= WINDOW_SECONDS; i += MARKER_STEP_SECONDS) {
-    const x = Math.min(w - 0.5, Math.max(0.5, (i / WINDOW_SECONDS) * w))
+  for (let i = 0; i <= windowS; i += markerStep) {
+    const x = Math.min(w - 0.5, Math.max(0.5, (i / windowS) * w))
     ctx.beginPath()
     ctx.moveTo(x, 0)
     ctx.lineTo(x, h - labelH)
     ctx.stroke()
-    ctx.textAlign = i === 0 ? 'left' : i === WINDOW_SECONDS ? 'right' : 'center'
-    ctx.fillText(i === WINDOW_SECONDS ? 'now' : `${WINDOW_SECONDS - i}s ago`, x + (i === 0 ? 2 : i === WINDOW_SECONDS ? -2 : 0), h)
+    ctx.textAlign = i === 0 ? 'left' : i === windowS ? 'right' : 'center'
+    ctx.fillText(i === windowS ? 'now' : `${windowS - i}s ago`, x + (i === 0 ? 2 : i === windowS ? -2 : 0), h)
   }
 
   if (hoveredAgo.value !== null) {
-    const x = Math.min(w - 1, Math.max(1, ((WINDOW_SECONDS - hoveredAgo.value) / WINDOW_SECONDS) * w))
+    const x = Math.min(w - 1, Math.max(1, ((windowS - hoveredAgo.value) / windowS) * w))
     ctx.strokeStyle = '#4da3ff'
     ctx.lineWidth = 2
     ctx.beginPath()
@@ -175,9 +213,17 @@ function draw(): void {
   }
 }
 
+function toggleFull(): void {
+  showFull.value = !showFull.value
+  hoveredAgo.value = null
+}
+
 function openModal(): void {
   name.value = ''
   starting.value = false
+  placeholder.value = `e.g. ${EXAMPLE_SONG_NAMES[Math.floor(Math.random() * EXAMPLE_SONG_NAMES.length)]}`
+  showFull.value = false
+  hoveredAgo.value = null
   isOpen = true
   dialog.value?.showModal()
   ws.on('recording_preview', applyMessage)
@@ -229,13 +275,13 @@ async function start(offsetSeconds: number): Promise<void> {
     <div class="modal-content">
       <div class="name-field">
         <label for="recording-name">Song name</label>
-        <input id="recording-name" v-model="name" class="name-input" />
+        <input id="recording-name" v-model="name" class="name-input" :placeholder="placeholder" />
       </div>
       <p v-if="blockedMessage" class="blocked">{{ blockedMessage }}</p>
       <canvas ref="canvas" class="meter" />
-      <div class="ago-buttons">
+      <div class="ago-buttons" :style="{ gridTemplateColumns: `repeat(${offsets.length}, 1fr)` }">
         <button
-          v-for="s in OFFSETS"
+          v-for="s in offsets"
           :key="s"
           :disabled="!canStartAgo(s)"
           @click="start(s)"
@@ -251,8 +297,11 @@ async function start(offsetSeconds: number): Promise<void> {
       </div>
       <p class="ago-hint">Click one of the above buttons to start recording at that point</p>
       <div class="modal-footer">
-        <button @click="closeModal">Cancel</button>
-        <button :disabled="!canStart" @click="start(0)">Start Recording Now</button>
+        <button class="footer-left" @click="closeModal">Cancel</button>
+        <button @click="toggleFull">
+          {{ showFull ? 'view 12s buffer' : 'view 60s buffer' }}
+        </button>
+        <button class="footer-right" :disabled="!canStart" @click="start(0)">Start Recording Now</button>
       </div>
     </div>
   </dialog>
@@ -334,7 +383,6 @@ async function start(offsetSeconds: number): Promise<void> {
 }
 .ago-buttons {
   display: grid;
-  grid-template-columns: repeat(12, 1fr);
   gap: 0;
 }
 .ago-buttons button {
@@ -374,9 +422,18 @@ async function start(offsetSeconds: number): Promise<void> {
   font-size: 0.9rem;
 }
 .modal-footer {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
   margin-top: 0.4rem;
+}
+.modal-footer button {
+  white-space: nowrap;
+}
+.footer-left {
+  justify-self: start;
+}
+.footer-right {
+  justify-self: end;
 }
 </style>
