@@ -1,10 +1,10 @@
 import uuid
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import Field
 
-from . import recording, storage, sync_service
+from . import processing, recording, storage, sync_service
 from .audio_buffer import LIVE_PEAKS_PER_SECOND
 from .models import AcquireMode, ApiModel, FavoriteNote, NoteColor, Song, SongStatus, TimelineNote
 from .state import state
@@ -39,7 +39,11 @@ async def get_waveform(song_id: str):
     _song_or_404(song_id)
     peaks = storage.load_peaks(song_id)
     beats = storage.load_beats(song_id)
-    return {"peaks": peaks, "beats": beats["beats"], "downbeats": beats["downbeats"]}
+    # no-cache: a trimmed song's peaks/beats change under the same URL
+    return JSONResponse(
+        {"peaks": peaks, "beats": beats["beats"], "downbeats": beats["downbeats"]},
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @router.get("/songs/{song_id}/recording-peaks")
@@ -58,7 +62,8 @@ async def get_audio(song_id: str, stem: str):
     path = storage.audio_path(song_id, stem)
     if not path.exists():
         raise HTTPException(404, "audio not available yet")
-    return FileResponse(path, media_type="audio/mpeg")
+    # no-cache: revalidate each time so a trimmed song's new audio isn't served from a stale browser cache
+    return FileResponse(path, media_type="audio/mpeg", headers={"Cache-Control": "no-cache"})
 
 
 # -- song mutation --
@@ -103,6 +108,28 @@ async def duplicate_song(song_id: str, body: DuplicateBody):
     state.persist_show()
     await state.broadcast_show()
     return copy.model_dump(by_alias=True)
+
+
+class TrimBody(ApiModel):
+    trim_start_seconds: float | None = None  # seconds to remove from the start
+    trim_end_seconds: float | None = None  # seconds to remove from the end
+
+
+@router.post("/songs/{song_id}/trim")
+async def trim_song(song_id: str, body: TrimBody):
+    song = _song_or_404(song_id)
+    if song.status != SongStatus.READY:
+        raise HTTPException(409, "only ready songs can be trimmed (stop syncing first)")
+    trim_start = body.trim_start_seconds or 0.0
+    trim_end = body.trim_end_seconds or 0.0
+    if trim_start < 0 or trim_end < 0:
+        raise HTTPException(400, "trim amounts must not be negative")
+    if trim_start == 0 and trim_end == 0:
+        raise HTTPException(400, "nothing to trim")
+    if (song.duration_seconds or 0.0) - trim_start - trim_end < processing.MIN_TRIMMED_SECONDS:
+        raise HTTPException(400, f"trimmed song must be at least {processing.MIN_TRIMMED_SECONDS:g} seconds")
+    song = await recording.start_trim(song_id, trim_start, trim_end)
+    return song.model_dump(by_alias=True)
 
 
 @router.delete("/songs/{song_id}")

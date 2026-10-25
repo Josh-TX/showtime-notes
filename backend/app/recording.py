@@ -115,3 +115,46 @@ async def _run_processing(song_id: str, pcm) -> None:
         song.processing_message = None
         song.processing_error = str(e)
         await state.save_and_broadcast_song(song)
+
+
+async def start_trim(song_id: str, trim_start_seconds: float, trim_end_seconds: float) -> Song:
+    song = state.songs[song_id]
+    song.status = SongStatus.PROCESSING
+    song.processing_progress = 0.0
+    song.processing_message = "reading audio"
+    song.processing_error = None
+    await state.save_and_broadcast_song(song)
+    asyncio.create_task(_run_trim(song_id, trim_start_seconds, trim_end_seconds))
+    return song
+
+
+async def _run_trim(song_id: str, trim_start_seconds: float, trim_end_seconds: float) -> None:
+    loop = asyncio.get_event_loop()
+
+    def on_progress(progress: float, message: str) -> None:
+        asyncio.run_coroutine_threadsafe(_report_progress(song_id, progress, message), loop)
+
+    song = state.songs[song_id]
+    try:
+        duration, start = await asyncio.to_thread(
+            processing.trim_song, song_id, trim_start_seconds, trim_end_seconds, on_progress
+        )
+    except Exception as e:
+        # files are only swapped in on success, so the song is untouched; report why and make it usable again
+        song.status = SongStatus.READY
+        song.processing_progress = None
+        song.processing_message = None
+        song.processing_error = f"trim failed: {e}"
+        await state.save_and_broadcast_song(song)
+        return
+    song.timeline_notes = [
+        n.model_copy(update={"time_seconds": n.time_seconds - start})
+        for n in song.timeline_notes
+        if start <= n.time_seconds <= start + duration
+    ]
+    song.status = SongStatus.READY
+    song.duration_seconds = duration
+    song.processing_progress = None
+    song.processing_message = None
+    song.processing_error = None
+    await state.save_and_broadcast_song(song)

@@ -5,6 +5,7 @@ this is blocking CPU/GPU work); progress is reported back via callback so the ca
 Demucs and beat_this both read WAV natively (torchaudio/soundfile), and the final WAVs are encoded to MP3 via
 soundfile's bundled libsndfile for compact, browser-compatible storage/playback - no ffmpeg or system deps.
 """
+import json
 import tempfile
 import wave
 from pathlib import Path
@@ -14,9 +15,10 @@ import numpy as np
 import soundfile as sf
 
 from . import chroma, storage
-from .config import CAPTURE_SR, STORAGE_MP3_COMPRESSION_LEVEL
+from .config import CAPTURE_SR, ORIGINAL_MP3_COMPRESSION_LEVEL, STORAGE_MP3_COMPRESSION_LEVEL
 
 PEAKS_PER_SECOND = 30
+MIN_TRIMMED_SECONDS = 10.0
 NORMALIZE_PERCENTILE = 98
 # Normalization gain ramps (linearly in dB) with the percentile RMS level: at/below NO_SCALE_BELOW_DB no scaling,
 # so quiet stems (e.g. demucs bleed on instrumental songs) stay flat; at/above FULL_SCALE_ABOVE_DB full scaling so
@@ -107,14 +109,17 @@ def _peaks_pair(
     return _apply_gain(vocals_rms, gains[0]), _apply_gain(novocals_rms, gains[1])
 
 
-def _encode_mp3(src_wav: Path, dst_mp3: Path) -> None:
-    data, sr = sf.read(str(src_wav), dtype="float32", always_2d=True)
-    mono = data.mean(axis=1)
+def _write_mp3(mono: np.ndarray, sr: int, dst_mp3: Path, compression_level: float) -> None:
     with sf.SoundFile(
         str(dst_mp3), "w", samplerate=sr, channels=1, format="MP3", subtype="MPEG_LAYER_III",
-        bitrate_mode="CONSTANT", compression_level=STORAGE_MP3_COMPRESSION_LEVEL,
+        bitrate_mode="CONSTANT", compression_level=compression_level,
     ) as f:
         f.write(mono)
+
+
+def _encode_mp3(src_wav: Path, dst_mp3: Path, compression_level: float = STORAGE_MP3_COMPRESSION_LEVEL) -> None:
+    data, sr = sf.read(str(src_wav), dtype="float32", always_2d=True)
+    _write_mp3(data.mean(axis=1), sr, dst_mp3, compression_level)
 
 
 def process_recording(song_id: str, pcm_int16: np.ndarray, on_progress: ProgressCB) -> float:
@@ -143,7 +148,7 @@ def process_recording(song_id: str, pcm_int16: np.ndarray, on_progress: Progress
         storage.save_chroma(song_id, chroma.compute_chroma(resampled))
         on_progress(0.85, "compressing audio")
 
-        _encode_mp3(original_wav, storage.audio_path(song_id, "original"))
+        _encode_mp3(original_wav, storage.audio_path(song_id, "original"), ORIGINAL_MP3_COMPRESSION_LEVEL)
         _encode_mp3(vocals_wav, storage.audio_path(song_id, "vocals"))
         _encode_mp3(novocals_wav, storage.audio_path(song_id, "novocals"))
         on_progress(1.0, "done")
@@ -159,3 +164,70 @@ def _resample(mono: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
     src_x = np.linspace(0.0, duration, num=len(mono), endpoint=False)
     dst_x = np.linspace(0.0, duration, num=n_dst, endpoint=False)
     return np.interp(dst_x, src_x, mono).astype(np.float32)
+
+
+def trim_song(
+    song_id: str, trim_start_seconds: float, trim_end_seconds: float, on_progress: ProgressCB
+) -> tuple[float, float]:
+    """Blocking. Removes trim_start_seconds from the front and trim_end_seconds from the back of the stored audio
+    and recomputes peaks and chroma from the trimmed audio; beats are filtered and shifted. No demucs/beat_this.
+    Everything is written to a temp dir and swapped in only once all of it succeeded. Returns (new duration,
+    actual start) in seconds, the cut being sample-exact on the original mix. Raises ValueError for a range that
+    trims nothing or leaves too little."""
+    import os
+    import shutil
+
+    on_progress(0.05, "reading audio")
+    stems = {}
+    for stem in ("original", "vocals", "novocals"):
+        data, sr = sf.read(str(storage.audio_path(song_id, stem)), dtype="float32", always_2d=True)
+        stems[stem] = (data.mean(axis=1), sr)
+
+    orig_sr = stems["original"][1]
+    total = len(stems["original"][0])
+    start_idx = int(round(trim_start_seconds * orig_sr))
+    end_idx = total - int(round(trim_end_seconds * orig_sr))
+    if start_idx == 0 and end_idx == total:
+        raise ValueError("nothing to trim")
+    if (end_idx - start_idx) / orig_sr < MIN_TRIMMED_SECONDS:
+        raise ValueError(f"trimmed song must be at least {MIN_TRIMMED_SECONDS:g} seconds")
+    actual_start, actual_end = start_idx / orig_sr, end_idx / orig_sr
+
+    tmp_dir = storage.song_dir(song_id) / ".trim-tmp"
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+    tmp_dir.mkdir()
+    try:
+        sliced = {}
+        for i, (stem, (mono, sr)) in enumerate(stems.items()):
+            on_progress(0.15 + 0.15 * i, f"encoding {stem}")
+            piece = mono[int(round(actual_start * sr)) : int(round(actual_end * sr))]
+            sliced[stem] = (piece, sr)
+            level = ORIGINAL_MP3_COMPRESSION_LEVEL if stem == "original" else STORAGE_MP3_COMPRESSION_LEVEL
+            _write_mp3(piece, sr, tmp_dir / f"{stem}.mp3", level)
+
+        on_progress(0.7, "computing waveforms")
+        vocals, vocals_sr = sliced["vocals"]
+        novocals, novocals_sr = sliced["novocals"]
+        peaks = _peaks_pair(_rms(vocals, vocals_sr), _rms(novocals, novocals_sr))
+
+        on_progress(0.85, "computing chroma")
+        original, _ = sliced["original"]
+        features = chroma.compute_chroma(_resample(original, orig_sr, chroma.SR))
+
+        old_beats = storage.load_beats(song_id)
+        beats = {
+            key: [round(t - actual_start, 6) for t in old_beats[key] if actual_start <= t < actual_end]
+            for key in ("beats", "downbeats")
+        }
+
+        (tmp_dir / "peaks.json").write_text(json.dumps({"vocals": peaks[0], "novocals": peaks[1]}))
+        (tmp_dir / "beats.json").write_text(json.dumps(beats))
+        np.save(tmp_dir / "chroma.npy", features)
+
+        on_progress(0.95, "saving")
+        for f in tmp_dir.iterdir():
+            os.replace(f, storage.song_dir(song_id) / f.name)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    on_progress(1.0, "done")
+    return (end_idx - start_idx) / orig_sr, actual_start

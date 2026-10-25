@@ -8,6 +8,7 @@ import RadioButtonGroup from './RadioButtonGroup.vue'
 import TimelineNotes from './TimelineNotes.vue'
 import { PositionSmoother, type BarState } from './smoothing'
 import ScaleBar from './ScaleBar.vue'
+import { ui } from '../store/ui'
 import { isPinchTouch, isZoomWheel, useTimelineZoom } from './useTimelineZoom'
 import { PEAKS_PER_SECOND, computeTiles, drawWaveformTile, prepareTile } from './timelineDraw'
 
@@ -55,6 +56,15 @@ const endWidthPx = computed(() => Math.round(viewportWidthPx.value * (1 - barOff
 const timelineWidthPx = computed(() => startWidthPx.value + canvasWidthPx.value + endWidthPx.value)
 const totalHeightPx = computed(() => viewportHeightPx.value)
 const tiles = computed(() => computeTiles(canvasWidthPx.value))
+
+const trimBarsLeftPx = computed(() => {
+  const t = ui.trimPreview
+  if (!t) return []
+  const lefts: number[] = []
+  if (t.start > 0) lefts.push(positionToLeft(t.start))
+  if (t.end > 0) lefts.push(positionToLeft(durationSeconds.value - t.end))
+  return lefts
+})
 
 function positionToLeft(position: number): number {
   return startWidthPx.value + position * pixelsPerSecond.value
@@ -496,6 +506,7 @@ onUnmounted(() => {
             />
           </div>
           <TimelineNotes :start-width-px="startWidthPx" :pixels-per-second="pixelsPerSecond" :beats="store.waveform?.beats" :downbeats="store.waveform?.downbeats" />
+          <div v-for="(left, i) in trimBarsLeftPx" :key="`trim${i}`" class="trim-bar" :style="{ left: `${left}px` }" />
           <div
             v-if="playbackVisible"
             class="playback-bar"
@@ -635,6 +646,15 @@ onUnmounted(() => {
 .seekbar-fill {
   height: 100%;
   background: rgb(133, 74, 209);
+  pointer-events: none;
+}
+.trim-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #ff6a00;
+  z-index: 7;
   pointer-events: none;
 }
 .playback-bar {

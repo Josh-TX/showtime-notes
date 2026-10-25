@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { api } from '../api'
 import { ws } from '../ws'
 import { setCaptureGainDb } from '../audio/capture'
+import { bumpAudioVersion, playerStop, songPlayer } from '../audio/songPlayer'
 import type { ConfidenceBar, Song, ShowInfo, SongSummary, SyncCandidate, SyncPhase, Waveform } from '../types'
 
 const LIVE_PEAKS_PER_SECOND = 50
@@ -118,7 +119,14 @@ export const useShowStore = defineStore('show', {
         }
         if (idx >= 0) this.show.songs[idx] = summary
       }
+      // audio gets rewritten while a (re)process runs, so stop playback even if another song is selected here
+      if (song.status === 'processing') {
+        if (songPlayer.songId === song.id) playerStop()
+        bumpAudioVersion(song.id)
+      }
       if (this.selectedSongId === song.id) {
+        // peaks/beats get rewritten too, so drop them and refetch once it's ready
+        if (song.status === 'processing') this.waveform = null
         const hadAudio = this.waveform !== null
         this.selectedSong = song
         if (!hadAudio && HAS_AUDIO_STATUSES.has(song.status)) {

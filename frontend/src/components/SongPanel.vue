@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { api } from '../api'
 import { useShowStore } from '../store/show'
 import DuplicateSongModal from './DuplicateSongModal.vue'
+import TrimSongPanel from './TrimSongPanel.vue'
 import SyncArrows from './SyncArrows.vue'
 import TimelineNotesPanel from './TimelineNotesPanel.vue'
 
@@ -12,12 +13,23 @@ const store = useShowStore()
 const freeNotes = ref('')
 const recordingName = ref('')
 const duplicateModal = ref<InstanceType<typeof DuplicateSongModal> | null>(null)
+const trimming = ref(false)
+const dismissedError = ref<string | null>(null)
 let saveTimer: number | undefined
 let nameTimer: number | undefined
+
+// the 'processing' update can unmount the trim panel before its close event fires, so also close on leaving ready
+watch(
+  () => store.selectedSong?.status,
+  (status) => {
+    if (status !== 'ready') trimming.value = false
+  },
+)
 
 watch(
   () => store.selectedSong?.id,
   () => {
+    trimming.value = false
     freeNotes.value = store.selectedSong?.freeNotes ?? ''
     recordingName.value = store.selectedSong?.name ?? ''
   },
@@ -83,6 +95,10 @@ function duplicateSong(): void {
   if (song) duplicateModal.value?.openModal(song.id, song.name)
 }
 
+function trimSong(): void {
+  if (store.selectedSong?.durationSeconds) trimming.value = true
+}
+
 async function deleteSong(): Promise<void> {
   const song = store.selectedSong
   if (!song) return
@@ -120,6 +136,12 @@ async function toggleSync(): Promise<void> {
 
 <template>
   <div class="song-panel" v-if="store.selectedSong">
+    <TrimSongPanel
+      v-if="trimming && store.selectedSong.status === 'ready'"
+      :key="store.selectedSong.id"
+      @close="trimming = false"
+    />
+    <template v-else>
     <template v-if="store.selectedSong.status === 'recording'">
       <div class="recording-header">
         <span class="rec-dot" />
@@ -144,6 +166,20 @@ async function toggleSync(): Promise<void> {
           >
             Duplicate
           </button>
+          <button
+            class="rename-btn"
+            :disabled="store.selectedSong.status !== 'ready'"
+            :title="
+              store.selectedSong.status === 'ready'
+                ? ''
+                : store.selectedSong.status === 'syncing'
+                  ? 'Stop syncing to trim'
+                  : 'Song must be ready to trim'
+            "
+            @click="trimSong"
+          >
+            Trim
+          </button>
           <button class="delete-btn" @click="deleteSong">Delete</button>
         </div>
       </div>
@@ -162,9 +198,13 @@ async function toggleSync(): Promise<void> {
     <p v-if="store.selectedSong.status === 'processing'">
       {{ Math.round((store.selectedSong.processingProgress ?? 0) * 100) }}% done<template v-if="store.selectedSong.processingMessage">, {{ store.selectedSong.processingMessage }}</template>
     </p>
-    <p v-if="store.selectedSong.processingError" class="error">{{ store.selectedSong.processingError }}</p>
+    <p v-if="store.selectedSong.processingError && store.selectedSong.processingError !== dismissedError" class="error">
+      {{ store.selectedSong.processingError }}
+      <button class="dismiss-btn" @click="dismissedError = store.selectedSong.processingError">Dismiss</button>
+    </p>
     <textarea v-model="freeNotes" placeholder="Free notes for this song…" @input="onInput" />
     <TimelineNotesPanel v-if="['recording', 'ready', 'syncing'].includes(store.selectedSong.status)" />
+    </template>
   </div>
   <div class="song-panel empty" v-else>Select a song</div>
   <DuplicateSongModal ref="duplicateModal" />

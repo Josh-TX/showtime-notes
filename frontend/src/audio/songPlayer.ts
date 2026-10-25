@@ -45,8 +45,14 @@ function poll(): void {
 }
 requestAnimationFrame(poll)
 
+// bumped whenever a song's audio is rewritten (trim/reprocess); the query param defeats the browser's media cache
+const audioVersions = new Map<string, number>()
+export function bumpAudioVersion(songId: string): void {
+  audioVersions.set(songId, (audioVersions.get(songId) ?? 0) + 1)
+}
+
 function load(songId: string, stem: Stem, position: number, resume: boolean): void {
-  audio.src = api.audioUrl(songId, stem)
+  audio.src = `${api.audioUrl(songId, stem)}?v=${audioVersions.get(songId) ?? 0}`
   const onReady = () => {
     audio.currentTime = position
     if (resume) void audio.play()
