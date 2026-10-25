@@ -5,6 +5,7 @@ import { useShowStore } from '../store/show'
 import { ui } from '../store/ui'
 import SyncArrows from './SyncArrows.vue'
 import NewRecordingModal from './NewRecordingModal.vue'
+import SongActionsMenu from './SongActionsMenu.vue'
 import ProcessingGears from './ProcessingGears.vue'
 import type { SongSummary } from '../types'
 
@@ -13,6 +14,7 @@ const store = useShowStore()
 const animate = ref(false)
 watch(() => ui.isSmall, () => (animate.value = false), { flush: 'sync' })
 watch(() => ui.menuOpen, () => (animate.value = true), { flush: 'sync' })
+const ctx = ref<{ song: SongSummary; x: number; y: number } | null>(null)
 const recModal = ref<InstanceType<typeof NewRecordingModal> | null>(null)
 
 function select(song: SongSummary): void {
@@ -104,6 +106,7 @@ function targetSyncColor(): string {
           'drop-after': song.id === overId && overAfter && dragId !== song.id,
         }"
         :data-id="song.id"
+        @contextmenu.prevent="ctx = { song, x: $event.clientX, y: $event.clientY }"
       >
         <div class="song-main" @click="select(song)">
           <span v-if="song.name" class="name">{{ song.name }}</span>
@@ -119,6 +122,7 @@ function targetSyncColor(): string {
       </div>
     </div>
     </div>
+    <SongActionsMenu v-if="ctx" :song="ctx.song" :x="ctx.x" :y="ctx.y" @close="ctx = null" />
     <NewRecordingModal ref="recModal" hide-button />
     <div
       v-if="dragSong"

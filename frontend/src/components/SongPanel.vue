@@ -2,6 +2,9 @@
 import { computed, ref, watch } from 'vue'
 import { api } from '../api'
 import { useShowStore } from '../store/show'
+import { duplicateModal as duplicateModalRef } from '../store/songActions'
+import { ui } from '../store/ui'
+import SongActionsMenu from './SongActionsMenu.vue'
 import DuplicateSongModal from './DuplicateSongModal.vue'
 import TrimSongPanel from './TrimSongPanel.vue'
 import SyncArrows from './SyncArrows.vue'
@@ -13,7 +16,7 @@ const store = useShowStore()
 const freeNotes = ref('')
 const recordingName = ref('')
 const duplicateModal = ref<InstanceType<typeof DuplicateSongModal> | null>(null)
-const trimming = ref(false)
+const manageAt = ref<{ x: number; y: number } | null>(null)
 const dismissedError = ref<string | null>(null)
 let saveTimer: number | undefined
 let nameTimer: number | undefined
@@ -22,14 +25,14 @@ let nameTimer: number | undefined
 watch(
   () => store.selectedSong?.status,
   (status) => {
-    if (status !== 'ready') trimming.value = false
+    if (status !== 'ready') ui.trimming = false
   },
 )
 
 watch(
   () => store.selectedSong?.id,
   () => {
-    trimming.value = false
+    ui.trimming = false
     freeNotes.value = store.selectedSong?.freeNotes ?? ''
     recordingName.value = store.selectedSong?.name ?? ''
   },
@@ -82,29 +85,16 @@ async function stopAndDiscard(): Promise<void> {
   await api.stopAndDiscardRecording()
 }
 
-async function renameSong(): Promise<void> {
-  const song = store.selectedSong
-  if (!song) return
-  const name = window.prompt('Rename song', song.name)?.trim()
-  if (!name || name === song.name) return
-  await api.renameSong(song.id, name)
+function toggleManage(e: MouseEvent): void {
+  if (manageAt.value) {
+    manageAt.value = null
+    return
+  }
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  manageAt.value = { x: r.right, y: r.bottom + 2 }
 }
 
-function duplicateSong(): void {
-  const song = store.selectedSong
-  if (song) duplicateModal.value?.openModal(song.id, song.name)
-}
-
-function trimSong(): void {
-  if (store.selectedSong?.durationSeconds) trimming.value = true
-}
-
-async function deleteSong(): Promise<void> {
-  const song = store.selectedSong
-  if (!song) return
-  if (!window.confirm(`Delete "${song.name}"? This cannot be undone.`)) return
-  await api.deleteSong(song.id)
-}
+watch(duplicateModal, (m) => (duplicateModalRef.value = m), { immediate: true })
 
 const isSynced = computed(() => store.show?.sync.targetSongId === store.selectedSong?.id)
 const syncPhase = computed(() => (isSynced.value ? store.show?.sync.phase ?? null : null))
@@ -137,9 +127,9 @@ async function toggleSync(): Promise<void> {
 <template>
   <div class="song-panel" v-if="store.selectedSong">
     <TrimSongPanel
-      v-if="trimming && store.selectedSong.status === 'ready'"
+      v-if="ui.trimming && store.selectedSong.status === 'ready'"
       :key="store.selectedSong.id"
-      @close="trimming = false"
+      @close="ui.trimming = false"
     />
     <template v-else>
     <template v-if="store.selectedSong.status === 'recording'">
@@ -157,30 +147,7 @@ async function toggleSync(): Promise<void> {
       <div class="title-row">
         <h2>{{ store.selectedSong.name }}</h2>
         <div class="title-actions">
-          <button class="rename-btn" @click="renameSong">Rename</button>
-          <button
-            class="rename-btn"
-            :disabled="!['ready', 'syncing'].includes(store.selectedSong.status)"
-            :title="['ready', 'syncing'].includes(store.selectedSong.status) ? '' : 'Song must be ready to duplicate'"
-            @click="duplicateSong"
-          >
-            Duplicate
-          </button>
-          <button
-            class="rename-btn"
-            :disabled="store.selectedSong.status !== 'ready'"
-            :title="
-              store.selectedSong.status === 'ready'
-                ? ''
-                : store.selectedSong.status === 'syncing'
-                  ? 'Stop syncing to trim'
-                  : 'Song must be ready to trim'
-            "
-            @click="trimSong"
-          >
-            Trim
-          </button>
-          <button class="delete-btn" @click="deleteSong">Delete</button>
+          <button class="rename-btn" data-actions-trigger @click="toggleManage">Manage ▾</button>
         </div>
       </div>
       <div v-if="['ready', 'syncing'].includes(store.selectedSong.status)" class="sync-row">
@@ -208,6 +175,7 @@ async function toggleSync(): Promise<void> {
   </div>
   <div class="song-panel empty" v-else>Select a song</div>
   <DuplicateSongModal ref="duplicateModal" />
+  <SongActionsMenu v-if="manageAt && store.selectedSong" :song="store.selectedSong" :x="manageAt.x" align-right :y="manageAt.y" @close="manageAt = null" />
 </template>
 
 <style scoped>
