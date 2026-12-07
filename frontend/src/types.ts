@@ -60,6 +60,7 @@ export interface Song {
   processingProgress: number | null
   processingMessage: string | null
   processingError: string | null
+  cancellableProcessing: boolean // processing (not a trim) with a killable worker
   sourceSongId: string | null // set on a copied song until it's processed: its audio is a range of that song's recording
   sourceStartSeconds: number | null
 }
@@ -69,6 +70,7 @@ export interface SongSummary {
   name: string
   status: SongStatus
   durationSeconds: number | null
+  cancellableProcessing: boolean
 }
 
 export type AcquireMode = 'acquire-sync-start' | 'acquire-sync-middle'

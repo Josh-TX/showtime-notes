@@ -159,7 +159,7 @@ async def process_song(song_id: str):
 async def cancel_processing(song_id: str):
     _song_or_404(song_id)
     try:
-        await recording.cancel_queued(song_id)
+        await recording.cancel_processing(song_id)
     except ValueError as e:
         raise HTTPException(409, str(e))
     return {"ok": True}
@@ -206,7 +206,12 @@ async def delete_song(song_id: str):
     if recording.has_pending_copied_songs(song_id):
         raise HTTPException(409, "cannot delete a song while songs copied from it are queued or processing")
     if song.status == SongStatus.PROCESSING:
-        raise HTTPException(409, "cannot delete a song while it is processing")
+        if not song.cancellable_processing:
+            raise HTTPException(409, "cannot delete a song while it is being trimmed")
+        try:
+            await recording.cancel_processing(song_id)  # kills the worker, then the delete below proceeds
+        except ValueError as e:
+            raise HTTPException(409, str(e))
     if song_id in state.process_queue:
         state.process_queue.remove(song_id)
     state.songs.pop(song_id, None)

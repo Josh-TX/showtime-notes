@@ -7,9 +7,16 @@ A recorded song's raw audio stays on disk (recording.pcm) until it's processed; 
 never processed, only copied into songs (copy_into_songs) which each get processed. All Demucs/beat_this work goes
 through one serial queue so a batch of copied songs can't run many Demucs jobs at once."""
 import asyncio
+import ctypes
+import json
 import logging
+import os
 import shutil
+import signal
+import sys
 import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -138,12 +145,18 @@ async def enqueue(song_id: str) -> Song:
     return song
 
 
-async def cancel_queued(song_id: str) -> None:
-    """Takes a queued song out of the queue: a copied song (only ever a pending job) is deleted, anything else goes back
-    to `recorded`."""
+async def cancel_processing(song_id: str) -> None:
+    """Cancels a queued song (out of the queue) or the song whose worker subprocess is running (killed mid-run). Either
+    way a copied song (only ever a pending job) is deleted, anything else goes back to `recorded`."""
     song = state.songs[song_id]
+    if song.status == SongStatus.PROCESSING:
+        job = _running
+        if job is None or job.song_id != song_id:
+            raise ValueError("this song can't be cancelled")  # e.g. a trim
+        await _kill_running(job)
+        return
     if song.status != SongStatus.QUEUED:
-        raise ValueError("only queued songs can be cancelled")
+        raise ValueError("only queued or processing songs can be cancelled")
     if song_id in state.process_queue:
         state.process_queue.remove(song_id)
     if song.source_song_id is not None:
@@ -151,6 +164,41 @@ async def cancel_queued(song_id: str) -> None:
         return
     song.status = SongStatus.RECORDED
     await state.save_and_broadcast_song(song)
+
+
+@dataclass
+class _Job:
+    song_id: str
+    proc: asyncio.subprocess.Process | None = None
+    cancelled: bool = False
+    finished: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+_running: _Job | None = None  # the song currently being processed by the worker subprocess
+
+
+def _signal_kill(job: _Job) -> None:
+    job.cancelled = True
+    _signal_kill_quietly(job)
+
+
+def _signal_kill_quietly(job: _Job) -> None:
+    if job.proc is not None and job.proc.returncode is None:
+        try:
+            os.killpg(job.proc.pid, signal.SIGKILL)  # whole group: the worker may have spawned children
+        except ProcessLookupError:
+            pass
+
+
+async def _kill_running(job: _Job) -> None:
+    """Kills the worker and waits until _run_processing has finished cleaning up."""
+    _signal_kill(job)
+    await job.finished.wait()
+
+
+def _die_with_parent() -> None:
+    """Runs in the child before exec: kill it if the server dies, so no orphaned Demucs keeps the GPU busy."""
+    ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
 
 
 async def _delete_pending_copied_song(song_id: str) -> None:
@@ -171,11 +219,11 @@ async def _worker() -> None:
         await _run_processing(song_id)
 
 
-def _load_pcm(song: Song) -> np.ndarray:
+def _worker_args(song: Song) -> list[str]:
     if song.source_song_id is None:
-        return storage.read_pcm(song.id)
+        return [song.id, song.id, "0", "-1"]
     start = int(round((song.source_start_seconds or 0.0) * CAPTURE_SR))
-    return storage.read_pcm(song.source_song_id, start, int(round((song.duration_seconds or 0.0) * CAPTURE_SR)))
+    return [song.id, song.source_song_id, str(start), str(int(round((song.duration_seconds or 0.0) * CAPTURE_SR)))]
 
 
 async def _report_progress(song_id: str, progress: float, message: str) -> None:
@@ -187,39 +235,71 @@ async def _report_progress(song_id: str, progress: float, message: str) -> None:
     await state.broadcast_song(song_id)
 
 
+async def _run_worker(job: _Job, song: Song) -> float:
+    """Runs process_worker as a killable subprocess; relays its progress. Returns the duration, raises on failure."""
+    work_dir = processing.work_dir_for(song.id)
+    shutil.rmtree(work_dir, ignore_errors=True)
+    work_dir.mkdir(parents=True)
+    try:
+        job.proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "app.process_worker", *_worker_args(song),
+            stdout=asyncio.subprocess.PIPE, limit=2**24, cwd=Path(__file__).parent.parent,
+            start_new_session=True, preexec_fn=_die_with_parent,
+        )
+        if job.cancelled:  # cancel arrived while the subprocess was starting
+            _signal_kill(job)
+        duration: float | None = None
+        error = ""
+        assert job.proc.stdout is not None
+        async for raw in job.proc.stdout:
+            line = raw.decode(errors="replace").rstrip()
+            if line.startswith("@@PROGRESS "):
+                progress, message = json.loads(line[len("@@PROGRESS "):])
+                await _report_progress(song.id, progress, message)
+            elif line.startswith("@@DONE "):
+                duration = float(line[len("@@DONE "):])
+            elif line.startswith("@@ERROR "):
+                error = line[len("@@ERROR "):]
+        code = await job.proc.wait()
+        if job.cancelled:
+            raise asyncio.CancelledError
+        if duration is None:
+            raise RuntimeError(error or f"worker exited with code {code}")
+        return duration
+    finally:
+        _signal_kill_quietly(job)
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
 async def _run_processing(song_id: str) -> None:
-    loop = asyncio.get_event_loop()
+    global _running
     song = state.songs[song_id]
+    job = _running = _Job(song_id)  # before the first await, so a cancel can always find it
     song.status = SongStatus.PROCESSING
+    song.cancellable_processing = True
     song.processing_progress = 0.0
     song.processing_message = "reading audio"
-    await state.save_and_broadcast_song(song)
-
-    def on_progress(progress: float, message: str) -> None:
-        asyncio.run_coroutine_threadsafe(_report_progress(song_id, progress, message), loop)
-
     try:
-        pcm = await asyncio.to_thread(_load_pcm, song)
-        duration = await asyncio.to_thread(processing.process_recording, song_id, pcm, on_progress)
+        await state.save_and_broadcast_song(song)
+        duration = await _run_worker(job, song)
+    except asyncio.CancelledError:
+        if not job.cancelled:
+            raise
+        await _finish_failed(song_id, None)  # cancelled: no error message
+        return
     except Exception as e:
         log.exception("processing %s failed", song_id)
-        song = state.songs.get(song_id)
-        if song is None:
-            return
-        if song.source_song_id is not None:
-            await _delete_pending_copied_song(song_id)  # a copied song was only a job; the source still has the audio
-            return
-        song.status = SongStatus.RECORDED
-        song.processing_progress = None
-        song.processing_message = None
-        song.processing_error = f"processing failed: {e}"
-        await state.save_and_broadcast_song(song)
+        await _finish_failed(song_id, f"processing failed: {e}")
         return
+    finally:
+        _running = None
+        job.finished.set()
     song = state.songs.get(song_id)
     if song is None:  # deleted while processing
         storage.delete_song(song_id)
         return
     song.status = SongStatus.READY
+    song.cancellable_processing = False
     song.duration_seconds = duration
     song.processing_progress = None
     song.processing_message = None
@@ -233,43 +313,22 @@ async def _run_processing(song_id: str) -> None:
     await state.save_and_broadcast_song(song)
 
 
-async def copy_into_songs(source_id: str, ranges: list[tuple[str, float, float]]) -> list[Song]:
-    """Makes one queued song per (name, start, end) range of a recorded song, appended to the show in order. Timeline
-    notes inside a range come along, shifted to the new song's time. Each copied song reads its audio straight from the
-    source's recording.pcm (so the source can't be deleted while a copied song is pending)."""
-    source = state.songs[source_id]
-    songs: list[Song] = []
-    for name, start, end in ranges:
-        song = Song(
-            id=uuid.uuid4().hex[:12],
-            name=name.strip(),
-            status=SongStatus.QUEUED,
-            duration_seconds=end - start,
-            timeline_notes=[
-                TimelineNote(**{**n.model_dump(), "id": uuid.uuid4().hex[:12], "time_seconds": n.time_seconds - start})
-                for n in source.timeline_notes
-                if start <= n.time_seconds <= end
-            ],
-            source_song_id=source_id,
-            source_start_seconds=start,
-        )
-        storage.song_dir(song.id, create=True)
-        storage.save_song_meta(song)
-        state.songs[song.id] = song
-        state.song_order.append(song.id)
-        songs.append(song)
-    state.persist_show()
-    await state.broadcast_show()
-    for song in songs:
-        await enqueue(song.id)
-    return songs
-
-
-def has_pending_copied_songs(source_id: str) -> bool:
-    return any(
-        s.source_song_id == source_id and s.status in (SongStatus.QUEUED, SongStatus.PROCESSING)
-        for s in state.songs.values()
-    )
+async def _finish_failed(song_id: str, error: str | None) -> None:
+    """A cancelled (error None) or failed run: drop partial outputs; a copied song was only a job, so it goes away
+    (the source still has the audio); anything else returns to `recorded`."""
+    song = state.songs.get(song_id)
+    if song is None:
+        return
+    processing.delete_outputs(song_id)
+    if song.source_song_id is not None:
+        await _delete_pending_copied_song(song_id)
+        return
+    song.status = SongStatus.RECORDED
+    song.cancellable_processing = False
+    song.processing_progress = None
+    song.processing_message = None
+    song.processing_error = error
+    await state.save_and_broadcast_song(song)
 
 
 async def start_trim(song_id: str, trim_start_seconds: float, trim_end_seconds: float) -> Song:

@@ -5,7 +5,7 @@ import { useShowStore } from '../store/show'
 import { duplicateModal as duplicateModalRef } from '../store/songActions'
 import { ui } from '../store/ui'
 import SongActionsMenu from './SongActionsMenu.vue'
-import { canProcess, cancelProcessing, copyIntoSongs, processSong } from '../store/songActions'
+import { canCancelProcessing, canProcess, cancelProcessing, copyIntoSongs, processSong } from '../store/songActions'
 import DuplicateSongModal from './DuplicateSongModal.vue'
 import TrimSongPanel from './TrimSongPanel.vue'
 import CopyIntoSongsPanel from './CopyIntoSongsPanel.vue'
@@ -191,6 +191,7 @@ async function toggleSync(): Promise<void> {
     </template>
     <p v-if="store.selectedSong.status === 'processing'">
       {{ Math.round((store.selectedSong.processingProgress ?? 0) * 100) }}% done<template v-if="store.selectedSong.processingMessage">, {{ store.selectedSong.processingMessage }}</template>
+      <button v-if="canCancelProcessing(store.selectedSong)" class="sync-btn" @click="cancelProcessing(store.selectedSong)">Cancel</button>
     </p>
     <p v-if="store.selectedSong.processingError && store.selectedSong.processingError !== dismissedError" class="error">
       {{ store.selectedSong.processingError }}

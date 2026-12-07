@@ -6,7 +6,6 @@ Demucs and beat_this both read WAV natively (torchaudio/soundfile), and the fina
 soundfile's bundled libsndfile for compact, browser-compatible storage/playback - no ffmpeg or system deps.
 """
 import json
-import tempfile
 import wave
 from pathlib import Path
 from typing import Callable
@@ -122,39 +121,53 @@ def _encode_mp3(src_wav: Path, dst_mp3: Path, compression_level: float = STORAGE
     _write_mp3(data.mean(axis=1), sr, dst_mp3, compression_level)
 
 
-def process_recording(song_id: str, pcm_int16: np.ndarray, on_progress: ProgressCB) -> float:
-    """Blocking. Returns the song's duration in seconds. Raises on failure (caller handles/broadcasts the error)."""
+def work_dir_for(song_id: str) -> Path:
     # under DATA_DIR rather than /tmp, which may be RAM-backed
-    with tempfile.TemporaryDirectory(prefix=".processing-", dir=DATA_DIR) as tmp:
-        tmp_dir = Path(tmp)
-        original_wav = tmp_dir / "original.wav"
-        _write_wav(original_wav, pcm_int16, CAPTURE_SR)
-        duration_seconds = len(pcm_int16) / CAPTURE_SR
-        on_progress(0.05, "detecting beats")
+    return DATA_DIR / f".processing-{song_id}"
 
-        beats, downbeats = _detect_beats(original_wav)
-        on_progress(0.1, "splitting vocals and novocals")
 
-        vocals_wav, novocals_wav = _separate_vocals(original_wav, tmp_dir / "separated")
-        on_progress(0.75, "computing waveforms")
+def process_recording(song_id: str, pcm_int16: np.ndarray, on_progress: ProgressCB, work_dir: Path) -> float:
+    """Blocking; runs in the killable worker subprocess (process_worker). `work_dir` is scratch space the caller
+    creates and removes (a killed run can't clean up after itself). Returns the song's duration in seconds. Raises
+    on failure (caller handles/broadcasts the error)."""
+    tmp_dir = work_dir
+    original_wav = tmp_dir / "original.wav"
+    _write_wav(original_wav, pcm_int16, CAPTURE_SR)
+    duration_seconds = len(pcm_int16) / CAPTURE_SR
+    on_progress(0.05, "detecting beats")
 
-        vocals_mono, vocals_sr = _load_wav_mono_float(vocals_wav)
-        novocals_mono, novocals_sr = _load_wav_mono_float(novocals_wav)
-        storage.save_peaks(song_id, *_peaks_pair(_rms(vocals_mono, vocals_sr), _rms(novocals_mono, novocals_sr)))
-        storage.save_beats(song_id, beats, downbeats)
-        on_progress(0.8, "computing chroma")
+    beats, downbeats = _detect_beats(original_wav)
+    on_progress(0.1, "splitting vocals and novocals")
 
-        original_mono, original_sr = _load_wav_mono_float(original_wav)
-        resampled = _resample(original_mono, original_sr, chroma.SR)
-        storage.save_chroma(song_id, chroma.compute_chroma(resampled))
-        on_progress(0.85, "compressing audio")
+    vocals_wav, novocals_wav = _separate_vocals(original_wav, tmp_dir / "separated")
+    on_progress(0.75, "computing waveforms")
 
-        _encode_mp3(original_wav, storage.audio_path(song_id, "original"), ORIGINAL_MP3_COMPRESSION_LEVEL)
-        _encode_mp3(vocals_wav, storage.audio_path(song_id, "vocals"))
-        _encode_mp3(novocals_wav, storage.audio_path(song_id, "novocals"))
-        on_progress(1.0, "done")
+    vocals_mono, vocals_sr = _load_wav_mono_float(vocals_wav)
+    novocals_mono, novocals_sr = _load_wav_mono_float(novocals_wav)
+    storage.save_peaks(song_id, *_peaks_pair(_rms(vocals_mono, vocals_sr), _rms(novocals_mono, novocals_sr)))
+    storage.save_beats(song_id, beats, downbeats)
+    on_progress(0.8, "computing chroma")
+
+    original_mono, original_sr = _load_wav_mono_float(original_wav)
+    resampled = _resample(original_mono, original_sr, chroma.SR)
+    storage.save_chroma(song_id, chroma.compute_chroma(resampled))
+    on_progress(0.85, "compressing audio")
+
+    _encode_mp3(original_wav, storage.audio_path(song_id, "original"), ORIGINAL_MP3_COMPRESSION_LEVEL)
+    _encode_mp3(vocals_wav, storage.audio_path(song_id, "vocals"))
+    _encode_mp3(novocals_wav, storage.audio_path(song_id, "novocals"))
+    on_progress(1.0, "done")
 
     return duration_seconds
+
+
+def delete_outputs(song_id: str) -> None:
+    """Removes whatever a cancelled/failed process_recording managed to write into the song dir."""
+    for path in (
+        storage.peaks_path(song_id), storage.beats_path(song_id), storage.chroma_path(song_id),
+        *(storage.audio_path(song_id, stem) for stem in ("original", "vocals", "novocals")),
+    ):
+        path.unlink(missing_ok=True)
 
 
 def _resample(mono: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:

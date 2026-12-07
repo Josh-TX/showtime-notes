@@ -41,6 +41,7 @@ class ServerState:
                     continue
                 if storage.recording_pcm_path(song_id).exists():
                     song.status = SongStatus.RECORDED
+                    song.cancellable_processing = False
                     song.processing_progress = None
                     song.processing_message = None
             if song.status == SongStatus.SYNCING:
@@ -73,7 +74,10 @@ class ServerState:
     def to_show_info(self) -> ShowInfo:
         return ShowInfo(
             songs=[
-                SongSummary(id=s.id, name=s.name, status=s.status, duration_seconds=s.duration_seconds)
+                SongSummary(
+                    id=s.id, name=s.name, status=s.status, duration_seconds=s.duration_seconds,
+                    cancellable_processing=s.cancellable_processing,
+                )
                 for s in (self.songs[sid] for sid in self.song_order)
             ],
             listener=ListenerInfo(device_name=self.listener_device_name),

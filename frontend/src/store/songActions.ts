@@ -62,7 +62,12 @@ export async function processSong(song: SongSummary): Promise<void> {
   if (canProcess(song)) await api.processSong(song.id)
 }
 
+export function canCancelProcessing(song: SongSummary): boolean {
+  return song.status === 'queued' || (song.status === 'processing' && song.cancellableProcessing)
+}
+
 export async function cancelProcessing(song: SongSummary): Promise<void> {
+  if (!window.confirm(`Cancel processing "${song.name}"?${song.status === 'processing' ? ' Progress will be lost.' : ''}`)) return
   await api.cancelProcessing(song.id)
 }
 

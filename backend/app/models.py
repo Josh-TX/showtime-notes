@@ -78,6 +78,7 @@ class Song(ApiModel):
     processing_progress: float | None = None  # 0-1, set while status == processing
     processing_message: str | None = None  # what's happening next, set while status == processing
     processing_error: str | None = None
+    cancellable_processing: bool = False  # processing (not a trim) with a killable worker; set while status == processing
     # set on songs made by "copy into songs": their audio is a range of the source song's recording.pcm
     source_song_id: str | None = None
     source_start_seconds: float | None = None
@@ -90,6 +91,7 @@ class SongSummary(ApiModel):
     name: str
     status: SongStatus
     duration_seconds: float | None = None
+    cancellable_processing: bool = False
 
 
 class AcquireMode(str, Enum):
