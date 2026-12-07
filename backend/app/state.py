@@ -3,7 +3,8 @@ Clients only hold local UI state (selected song, scroll position) - everything h
 change."""
 from . import storage, ws_manager
 from .aligner import LiveAligner
-from .audio_buffer import RecordingBuffer, RollingBuffer
+from .audio_buffer import RecordingWriter, RollingBuffer
+from .config import PROCESS_MAX_SECONDS, RECORDING_MAX_SECONDS
 from .models import ClientInfo, FavoriteNote, ListenerInfo, ServerSettings, Song, SongStatus, SongSummary, ShowInfo, SyncState
 
 FAVORITE_COLUMNS = 3
@@ -32,6 +33,16 @@ class ServerState:
                 self.song_order.remove(song_id)
                 storage.delete_song(song_id)
                 continue
+            if song.status in (SongStatus.QUEUED, SongStatus.PROCESSING):
+                # the queue is in-memory: a song with its own audio goes back to recorded; a copied song was only a job
+                if song.source_song_id is not None:
+                    storage.delete_song(song_id)
+                    self.song_order.remove(song_id)
+                    continue
+                if storage.recording_pcm_path(song_id).exists():
+                    song.status = SongStatus.RECORDED
+                    song.processing_progress = None
+                    song.processing_message = None
             if song.status == SongStatus.SYNCING:
                 # SyncState isn't persisted, so no song can actually be syncing after a restart
                 song.status = SongStatus.READY
@@ -39,7 +50,8 @@ class ServerState:
         self.persist_show()
 
         self.rolling_buffer = RollingBuffer()
-        self.recording: RecordingBuffer | None = None
+        self.recording: RecordingWriter | None = None
+        self.process_queue: list[str] = []  # song ids waiting for the processing worker, FIFO
         self.recording_song_id: str | None = None
 
         self.listener_device_name: str | None = None
@@ -69,7 +81,10 @@ class ServerState:
             clients=[ClientInfo(device_name=n) for n in ws_manager.manager.device_names()],
             favorites=self.favorites,
             settings=ServerSettings(
-                acquire_start_range_seconds=self.acquire_start_range_seconds, input_gain_db=self.input_gain_db
+                acquire_start_range_seconds=self.acquire_start_range_seconds,
+                process_max_seconds=PROCESS_MAX_SECONDS,
+                recording_max_seconds=RECORDING_MAX_SECONDS,
+                input_gain_db=self.input_gain_db,
             ),
         )
 

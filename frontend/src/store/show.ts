@@ -6,7 +6,11 @@ import { bumpAudioVersion, playerStop, songPlayer } from '../audio/songPlayer'
 import type { ConfidenceBar, Song, ShowInfo, SongSummary, SyncCandidate, SyncPhase, Waveform } from '../types'
 
 const LIVE_PEAKS_PER_SECOND = 50
-const HAS_AUDIO_STATUSES = new Set(['ready', 'syncing'])
+const HAS_AUDIO_STATUSES = new Set(['ready', 'syncing', 'recorded'])
+// A live take is drawn for at least its last RECORDING_VIEW_SECONDS; older peaks are dropped in batches (so the
+// drawn trace doesn't shift on every chunk) once the kept span passes RECORDING_TRIM_SECONDS.
+const RECORDING_VIEW_SECONDS = 10 * 60
+const RECORDING_TRIM_SECONDS = 15 * 60
 
 function anchorFromSync(sync: { anchorRefSeconds: number | null; wallclockMs: number | null }) {
   return sync.anchorRefSeconds !== null && sync.wallclockMs !== null
@@ -22,7 +26,8 @@ export const useShowStore = defineStore('show', {
     selectedSongId: null as string | null,
     selectedSong: null as Song | null,
     waveform: null as Waveform | null,
-    recordingPeaks: [] as number[],
+    recordingPeaks: [] as number[], // the newest peaks of the live take; the older ones were dropped
+    recordingPeaksOffset: 0, // how many peaks (from the take's start) precede recordingPeaks[0]
     positionAnchor: null as { refSeconds: number; wallclockMs: number } | null,
     confidenceBars: [] as ConfidenceBar[],
     snapshotWallclockMs: null as number | null,
@@ -36,10 +41,13 @@ export const useShowStore = defineStore('show', {
   }),
   getters: {
     // Latest time a note may sit at: the song end, or the recorded length so far while recording.
-    maxNoteSeconds(state): number {
-      const song = state.selectedSong
+    recordingElapsedSeconds(state): number {
+      return (state.recordingPeaksOffset + state.recordingPeaks.length) / LIVE_PEAKS_PER_SECOND
+    },
+    maxNoteSeconds(): number {
+      const song = this.selectedSong
       if (!song) return 0
-      if (song.status === 'recording') return state.recordingPeaks.length / LIVE_PEAKS_PER_SECOND
+      if (song.status === 'recording') return this.recordingElapsedSeconds
       return song.durationSeconds ?? 0
     },
   },
@@ -55,6 +63,7 @@ export const useShowStore = defineStore('show', {
           this.selectedSong = null
           this.waveform = null
           this.recordingPeaks = []
+          this.recordingPeaksOffset = 0
         }
         if (payload.sync.targetSongId !== this.selectedSongId) {
           this.positionAnchor = null
@@ -74,7 +83,14 @@ export const useShowStore = defineStore('show', {
       })
       ws.on('song_update', (payload: Song) => this._onSongUpdate(payload))
       ws.on('recording_peaks', (payload: { songId: string; peaks: number[] }) => {
-        if (payload.songId === this.selectedSongId) this.recordingPeaks.push(...payload.peaks)
+        if (payload.songId !== this.selectedSongId) return
+        this.recordingPeaks.push(...payload.peaks)
+        const keep = RECORDING_VIEW_SECONDS * LIVE_PEAKS_PER_SECOND
+        if (this.recordingPeaks.length > RECORDING_TRIM_SECONDS * LIVE_PEAKS_PER_SECOND) {
+          const drop = this.recordingPeaks.length - keep
+          this.recordingPeaks.splice(0, drop)
+          this.recordingPeaksOffset += drop
+        }
       })
       ws.on(
         'sync_update',
@@ -132,7 +148,10 @@ export const useShowStore = defineStore('show', {
         if (!hadAudio && HAS_AUDIO_STATUSES.has(song.status)) {
           api.getWaveform(song.id).then((w) => (this.waveform = w))
         }
-        if (song.status !== 'recording') this.recordingPeaks = []
+        if (song.status !== 'recording') {
+          this.recordingPeaks = []
+          this.recordingPeaksOffset = 0
+        }
       }
     },
 
@@ -155,11 +174,14 @@ export const useShowStore = defineStore('show', {
       }
       this.waveform = null
       this.recordingPeaks = []
+      this.recordingPeaksOffset = 0
       this.selectedSong = await api.getSong(id)
       if (HAS_AUDIO_STATUSES.has(this.selectedSong.status)) {
         this.waveform = await api.getWaveform(id)
       } else if (this.selectedSong.status === 'recording') {
-        this.recordingPeaks = (await api.getRecordingPeaks(id)).peaks
+        const { offset, peaks } = await api.getRecordingPeaks(id)
+        this.recordingPeaksOffset = offset
+        this.recordingPeaks = peaks
       }
     },
 

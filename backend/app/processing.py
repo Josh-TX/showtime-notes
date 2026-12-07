@@ -15,7 +15,7 @@ import numpy as np
 import soundfile as sf
 
 from . import chroma, storage
-from .config import CAPTURE_SR, ORIGINAL_MP3_COMPRESSION_LEVEL, STORAGE_MP3_COMPRESSION_LEVEL
+from .config import CAPTURE_SR, DATA_DIR, ORIGINAL_MP3_COMPRESSION_LEVEL, STORAGE_MP3_COMPRESSION_LEVEL
 
 PEAKS_PER_SECOND = 30
 MIN_TRIMMED_SECONDS = 10.0
@@ -124,7 +124,8 @@ def _encode_mp3(src_wav: Path, dst_mp3: Path, compression_level: float = STORAGE
 
 def process_recording(song_id: str, pcm_int16: np.ndarray, on_progress: ProgressCB) -> float:
     """Blocking. Returns the song's duration in seconds. Raises on failure (caller handles/broadcasts the error)."""
-    with tempfile.TemporaryDirectory(prefix="showtime-notes-") as tmp:
+    # under DATA_DIR rather than /tmp, which may be RAM-backed
+    with tempfile.TemporaryDirectory(prefix=".processing-", dir=DATA_DIR) as tmp:
         tmp_dir = Path(tmp)
         original_wav = tmp_dir / "original.wav"
         _write_wav(original_wav, pcm_int16, CAPTURE_SR)

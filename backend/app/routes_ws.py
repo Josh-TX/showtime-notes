@@ -2,13 +2,14 @@
 currently the listener) binary PCM audio frames in. All other mutations go through the REST API in routes_api.py -
 this module only owns things tied to a specific connection's identity."""
 import json
+import struct
 
 import numpy as np
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from . import listen_service, recording, sync_service, ws_manager
 from .audio_buffer import LIVE_PEAKS_PER_SECOND
-from .config import AUDIO_HEADER_BYTES
+from .config import AUDIO_HEADER_BYTES, AUDIO_HEADER_FORMAT
 from .state import state
 
 router = APIRouter()
@@ -74,6 +75,7 @@ async def _handle_audio_chunk(websocket: WebSocket, data: bytes) -> None:
     if ws_manager.manager.listener_ws is not websocket or len(data) <= AUDIO_HEADER_BYTES:
         return
     pcm = np.frombuffer(data[AUDIO_HEADER_BYTES:], dtype="<i2")
+    seq, _ = struct.unpack_from(AUDIO_HEADER_FORMAT, data)
 
     state.rolling_buffer.push(pcm)
     if ws_manager.manager.has_recording_preview_subscribers():
@@ -87,6 +89,6 @@ async def _handle_audio_chunk(websocket: WebSocket, data: bytes) -> None:
                 "peaks": buf.peaks(len(pcm)),
             },
         )
-    await recording.push_audio(pcm)
+    await recording.push_audio(pcm, seq)
     await sync_service.feed_live_audio(pcm)
     await listen_service.handle_chunk(pcm, data)

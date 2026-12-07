@@ -126,6 +126,17 @@ export function stretchLoudness(raw: number[], out: number[], peaksPerSecond: nu
   }
 }
 
+// Collapses a loudness trace to one value (the max) per `factor` peaks, so a long take's trace is cheap to stretch/draw.
+export function downsampleMax(raw: number[], factor: number): number[] {
+  const out: number[] = new Array(Math.ceil(raw.length / factor))
+  for (let i = 0; i < out.length; i++) {
+    let max = 0
+    for (let j = i * factor, end = Math.min(raw.length, j + factor); j < end; j++) if (raw[j] > max) max = raw[j]
+    out[i] = max
+  }
+  return out
+}
+
 // Single loudness trace spanning both lanes (2 * lane height), for a live recording.
 export function drawLoudnessTile(
   ctx: CanvasRenderingContext2D,
@@ -133,6 +144,7 @@ export function drawLoudnessTile(
   pixelsPerSecond: number,
   peaks: number[],
   peaksPerSecond: number,
+  firstPeakIndex = 0, // peaks[0] is bar number firstPeakIndex of the take (older ones aren't kept/drawn)
 ): void {
   const step = pixelsPerSecond / peaksPerSecond
   const right = tile.left + tile.width
@@ -140,8 +152,8 @@ export function drawLoudnessTile(
   const first = Math.max(0, Math.floor(tile.left / step) - 2)
   const last = Math.ceil(right / step)
   ctx.fillStyle = LOUDNESS_COLOR
-  for (let i = first; i <= last && i < peaks.length; i++) {
-    const h = Math.min(1, peaks[i]) * half
+  for (let i = Math.max(first, firstPeakIndex); i <= last && i - firstPeakIndex < peaks.length; i++) {
+    const h = Math.min(1, peaks[i - firstPeakIndex]) * half
     ctx.fillRect(i * step, half - h, Math.max(1, step), Math.max(1, h * 2))
   }
 }

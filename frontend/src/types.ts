@@ -1,5 +1,7 @@
 export type SongStatus =
   | 'recording'
+  | 'recorded' // take finished and on disk, not queued/processing; long takes only get copied into songs
+  | 'queued' // waiting in the serial processing queue
   | 'processing'
   | 'ready'
   | 'syncing'
@@ -58,6 +60,8 @@ export interface Song {
   processingProgress: number | null
   processingMessage: string | null
   processingError: string | null
+  sourceSongId: string | null // set on a copied song until it's processed: its audio is a range of that song's recording
+  sourceStartSeconds: number | null
 }
 
 export interface SongSummary {
@@ -103,6 +107,8 @@ export interface ClientInfo {
 
 export interface ServerSettings {
   acquireStartRangeSeconds: number
+  processMaxSeconds: number // a recorded song longer than this can't be processed, only copied into songs
+  recordingMaxSeconds: number
   inputGainDb: number
 }
 
@@ -124,4 +130,5 @@ export interface Waveform {
   peaks: { vocals: number[]; novocals: number[] }
   beats: number[]
   downbeats: number[]
+  loudness?: number[] // recorded (unprocessed) songs only: one coarse loudness trace instead of vocal/novocal peaks
 }

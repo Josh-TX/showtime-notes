@@ -1,10 +1,12 @@
-"""In-memory audio buffers for the listener's live PCM stream. Both operate on mono int16 samples at
-config.CAPTURE_SR; audio never touches disk until a recording is stopped and named."""
+"""Audio buffers for the listener's live PCM stream. Both operate on mono int16 samples at
+config.CAPTURE_SR; the rolling buffer stays in memory, while a recording streams straight to disk."""
 import time
 
 import numpy as np
+import soundfile as sf
 
-from .config import CAPTURE_SR, RECORDING_MAX_SECONDS, ROLLING_BUFFER_SECONDS
+from . import storage
+from .config import CAPTURE_SR, PREVIEW_MP3_COMPRESSION_LEVEL, ROLLING_BUFFER_SECONDS
 
 LIVE_PEAKS_PER_SECOND = 50
 _PEAK_WINDOW_SAMPLES = int(CAPTURE_SR / LIVE_PEAKS_PER_SECOND)
@@ -66,44 +68,58 @@ class RollingBuffer:
         return [level_from_samples(w) for w in tail.reshape(n, _PEAK_WINDOW_SAMPLES)]
 
 
-class RecordingBuffer:
-    """A single in-progress take. Capped at RECORDING_MAX_SECONDS; rotates out (drops) the oldest audio past that.
-    Lives only in memory - a server crash mid-recording is accepted as an acceptable loss.
+class RecordingWriter:
+    """A single in-progress take, streamed to disk as it arrives so memory stays flat however long the show runs:
+    raw int16 PCM appended to recording.pcm (the source for cutting/processing) and a low-bitrate mono preview.mp3
+    (so a take too long to decode in the browser can still be played and scrubbed).
 
-    Also maintains a coarse live-amplitude peaks trace (one value per 1/LIVE_PEAKS_PER_SECOND) for clients to render
-    a live waveform while recording, since the real vocals/novocals split can only be computed offline."""
+    Also keeps the coarse live-amplitude peaks trace (one value per 1/LIVE_PEAKS_PER_SECOND) for clients to render a
+    live waveform, since the real vocals/novocals split can only be computed offline; it's saved at stop.
+    Lives only on disk + here - a server crash mid-recording is accepted as an acceptable loss."""
 
-    def __init__(self) -> None:
-        self._capacity = int(RECORDING_MAX_SECONDS * CAPTURE_SR)
-        self._buf = np.zeros(0, dtype=np.int16)
-        self._peak_capacity = int(RECORDING_MAX_SECONDS * LIVE_PEAKS_PER_SECOND)
+    def __init__(self, song_id: str) -> None:
+        self._pcm = open(storage.recording_pcm_path(song_id), "wb")
+        self._preview = sf.SoundFile(
+            str(storage.preview_path(song_id)), "w", samplerate=CAPTURE_SR, channels=1, format="MP3",
+            subtype="MPEG_LAYER_III", bitrate_mode="CONSTANT", compression_level=PREVIEW_MP3_COMPRESSION_LEVEL,
+        )
+        self._samples = 0
         self._peaks: list[float] = []
         self._peak_leftover = np.zeros(0, dtype=np.int16)
+        self.last_seq: int | None = None  # of the newest listener chunk, to detect dropped chunks
 
     def push(self, samples: np.ndarray) -> list[float]:
-        self._buf = np.concatenate([self._buf, samples])
-        if len(self._buf) > self._capacity:
-            self._buf = self._buf[-self._capacity :]
+        """Appends samples; returns the newly completed peaks. Raises OSError if the disk write fails."""
+        self._pcm.write(samples.astype("<i2", copy=False).tobytes())
+        self._preview.write(samples)
+        self._samples += len(samples)
 
         self._peak_leftover = np.concatenate([self._peak_leftover, samples])
-        new_peaks: list[float] = []
-        while len(self._peak_leftover) >= _PEAK_WINDOW_SAMPLES:
-            window = self._peak_leftover[:_PEAK_WINDOW_SAMPLES]
-            self._peak_leftover = self._peak_leftover[_PEAK_WINDOW_SAMPLES:]
-            new_peaks.append(level_from_samples(window))
-        if new_peaks:
-            self._peaks.extend(new_peaks)
-            if len(self._peaks) > self._peak_capacity:
-                self._peaks = self._peaks[-self._peak_capacity :]
+        n = len(self._peak_leftover) // _PEAK_WINDOW_SAMPLES
+        if n == 0:
+            return []
+        windows = self._peak_leftover[: n * _PEAK_WINDOW_SAMPLES].reshape(n, _PEAK_WINDOW_SAMPLES)
+        self._peak_leftover = self._peak_leftover[n * _PEAK_WINDOW_SAMPLES :]
+        new_peaks = [level_from_samples(w) for w in windows]
+        self._peaks.extend(new_peaks)
         return new_peaks
+
+    def close(self) -> None:
+        for f in (self._preview, self._pcm):
+            try:
+                f.close()
+            except Exception:
+                pass
 
     @property
     def duration_seconds(self) -> float:
-        return len(self._buf) / CAPTURE_SR
+        return self._samples / CAPTURE_SR
 
     @property
     def peaks(self) -> list[float]:
-        return list(self._peaks)
+        return self._peaks
 
-    def all_samples(self) -> np.ndarray:
-        return self._buf.copy()
+    def peaks_tail(self, max_seconds: float) -> tuple[int, list[float]]:
+        """(index of the first returned peak, the newest peaks covering up to max_seconds)."""
+        start = max(0, len(self._peaks) - int(max_seconds * LIVE_PEAKS_PER_SECOND))
+        return start, self._peaks[start:]

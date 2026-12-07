@@ -3,6 +3,9 @@
 backend/data/
   show.json                        - song order (ids) + show-level settings
   songs/{id}/meta.json              - Song model (name, status, free/timeline notes, duration)
+  songs/{id}/recording.pcm          - raw take, mono int16 little-endian at CAPTURE_SR, appended live; deleted once processed
+  songs/{id}/preview.mp3            - low-bitrate mono preview of the take, for playing a recorded (unprocessed) song
+  songs/{id}/loudness.json          - {"peaks": [...]} coarse loudness trace (LIVE_PEAKS_PER_SECOND) of a recorded song
   songs/{id}/original.mp3           - full mix, transcoded post-processing
   songs/{id}/vocals.mp3
   songs/{id}/novocals.mp3
@@ -31,6 +34,32 @@ def meta_path(song_id: str):
 
 def audio_path(song_id: str, stem: str):
     return song_dir(song_id) / f"{stem}.mp3"
+
+
+def recording_pcm_path(song_id: str):
+    return song_dir(song_id) / "recording.pcm"
+
+
+def preview_path(song_id: str):
+    return song_dir(song_id) / "preview.mp3"
+
+
+def loudness_path(song_id: str):
+    return song_dir(song_id) / "loudness.json"
+
+
+def save_loudness(song_id: str, peaks: list[float]) -> None:
+    loudness_path(song_id).write_text(json.dumps({"peaks": [round(p, 3) for p in peaks]}))
+
+
+def load_loudness(song_id: str) -> list[float]:
+    p = loudness_path(song_id)
+    return json.loads(p.read_text())["peaks"] if p.exists() else []
+
+
+def read_pcm(song_id: str, start_sample: int = 0, count: int = -1) -> np.ndarray:
+    """A range of a song's recording.pcm as mono int16; reads only that range."""
+    return np.fromfile(recording_pcm_path(song_id), dtype="<i2", offset=start_sample * 2, count=count)
 
 
 def peaks_path(song_id: str):

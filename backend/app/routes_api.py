@@ -6,6 +6,7 @@ from pydantic import Field
 
 from . import processing, recording, storage, sync_service
 from .audio_buffer import LIVE_PEAKS_PER_SECOND
+from .config import PROCESS_MAX_SECONDS, RECORDING_VIEW_SECONDS
 from .models import AcquireMode, ApiModel, FavoriteNote, NoteColor, Song, SongStatus, TimelineNote
 from .state import state
 
@@ -36,7 +37,13 @@ async def get_song(song_id: str):
 
 @router.get("/songs/{song_id}/waveform")
 async def get_waveform(song_id: str):
-    _song_or_404(song_id)
+    song = _song_or_404(song_id)
+    if song.status == SongStatus.RECORDED:
+        # no vocals/novocals split or beats yet; just the coarse loudness trace saved when the take stopped
+        return JSONResponse(
+            {"peaks": {"vocals": [], "novocals": []}, "beats": [], "downbeats": [], "loudness": storage.load_loudness(song_id)},
+            headers={"Cache-Control": "no-cache"},
+        )
     peaks = storage.load_peaks(song_id)
     beats = storage.load_beats(song_id)
     # no-cache: a trimmed song's peaks/beats change under the same URL
@@ -50,16 +57,21 @@ async def get_waveform(song_id: str):
 async def get_recording_peaks(song_id: str):
     _song_or_404(song_id)
     if state.recording is None or state.recording_song_id != song_id:
-        return {"peaks": []}
-    return {"peaks": state.recording.peaks}
+        return {"offset": 0, "peaks": []}
+    offset, peaks = state.recording.peaks_tail(RECORDING_VIEW_SECONDS)
+    return {"offset": offset, "peaks": peaks}
 
 
 @router.get("/songs/{song_id}/audio/{stem}")
 async def get_audio(song_id: str, stem: str):
-    _song_or_404(song_id)
+    song = _song_or_404(song_id)
     if stem not in ("original", "vocals", "novocals"):
         raise HTTPException(404, "no such audio stem")
-    path = storage.audio_path(song_id, stem)
+    if song.status == SongStatus.RECORDED:
+        # an unprocessed take only has the low-bitrate preview, which stands in for every stem
+        path = storage.preview_path(song_id)
+    else:
+        path = storage.audio_path(song_id, stem)
     if not path.exists():
         raise HTTPException(404, "audio not available yet")
     # no-cache: revalidate each time so a trimmed song's new audio isn't served from a stale browser cache
@@ -132,11 +144,71 @@ async def trim_song(song_id: str, body: TrimBody):
     return song.model_dump(by_alias=True)
 
 
+@router.post("/songs/{song_id}/process")
+async def process_song(song_id: str):
+    song = _song_or_404(song_id)
+    if song.status != SongStatus.RECORDED:
+        raise HTTPException(409, "only recorded songs can be processed")
+    if (song.duration_seconds or 0.0) > PROCESS_MAX_SECONDS:
+        raise HTTPException(409, f"songs over {PROCESS_MAX_SECONDS / 60:g} minutes can only be copied into songs")
+    song = await recording.enqueue(song_id)
+    return song.model_dump(by_alias=True)
+
+
+@router.post("/songs/{song_id}/cancel-processing")
+async def cancel_processing(song_id: str):
+    _song_or_404(song_id)
+    try:
+        await recording.cancel_queued(song_id)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    return {"ok": True}
+
+
+class CopyIntoSongsRange(ApiModel):
+    name: str = ""
+    start_seconds: float
+    end_seconds: float
+
+
+class CopyIntoSongsBody(ApiModel):
+    ranges: list[CopyIntoSongsRange]
+
+
+@router.post("/songs/{song_id}/copy-into-songs")
+async def copy_into_songs(song_id: str, body: CopyIntoSongsBody):
+    """Cut ranges of a recorded song into new songs, each queued for processing."""
+    song = _song_or_404(song_id)
+    if song.status != SongStatus.RECORDED:
+        raise HTTPException(409, "only recorded songs can be copied into songs")
+    if not body.ranges:
+        raise HTTPException(400, "no ranges")
+    total = song.duration_seconds or 0.0
+    for r in body.ranges:
+        length = r.end_seconds - r.start_seconds
+        if r.start_seconds < 0 or r.end_seconds > total + 0.001:
+            raise HTTPException(400, "range is outside the song")
+        if length < processing.MIN_TRIMMED_SECONDS:
+            raise HTTPException(400, f"each song must be at least {processing.MIN_TRIMMED_SECONDS:g} seconds")
+        if length > PROCESS_MAX_SECONDS:
+            raise HTTPException(400, f"each song must be at most {PROCESS_MAX_SECONDS / 60:g} minutes")
+    new_songs = await recording.copy_into_songs(
+        song_id, [(r.name, r.start_seconds, min(r.end_seconds, total)) for r in body.ranges]
+    )
+    return [c.model_dump(by_alias=True) for c in new_songs]
+
+
 @router.delete("/songs/{song_id}")
 async def delete_song(song_id: str):
-    _song_or_404(song_id)
+    song = _song_or_404(song_id)
     if song_id == state.recording_song_id:
         raise HTTPException(409, "cannot delete a song that is currently recording")
+    if recording.has_pending_copied_songs(song_id):
+        raise HTTPException(409, "cannot delete a song while songs copied from it are queued or processing")
+    if song.status == SongStatus.PROCESSING:
+        raise HTTPException(409, "cannot delete a song while it is processing")
+    if song_id in state.process_queue:
+        state.process_queue.remove(song_id)
     state.songs.pop(song_id, None)
     if song_id in state.song_order:
         state.song_order.remove(song_id)
@@ -348,13 +420,14 @@ async def start_recording(body: StartRecordingBody):
 
 
 class StopAndSaveBody(ApiModel):
-    name: str
+    name: str = ""
+    auto_process: bool = True  # ignored for takes too long to process
 
 
 @router.post("/recording/stop-and-save")
 async def stop_and_save_recording(body: StopAndSaveBody):
     try:
-        song = await recording.stop_and_save(body.name)
+        song = await recording.stop_and_save(body.name, body.auto_process)
     except ValueError as e:
         raise HTTPException(409, str(e))
     return song.model_dump(by_alias=True)

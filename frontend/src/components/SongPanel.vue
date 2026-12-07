@@ -5,12 +5,12 @@ import { useShowStore } from '../store/show'
 import { duplicateModal as duplicateModalRef } from '../store/songActions'
 import { ui } from '../store/ui'
 import SongActionsMenu from './SongActionsMenu.vue'
+import { canProcess, cancelProcessing, copyIntoSongs, processSong } from '../store/songActions'
 import DuplicateSongModal from './DuplicateSongModal.vue'
 import TrimSongPanel from './TrimSongPanel.vue'
+import CopyIntoSongsPanel from './CopyIntoSongsPanel.vue'
 import SyncArrows from './SyncArrows.vue'
 import TimelineNotesPanel from './TimelineNotesPanel.vue'
-
-const LIVE_PEAKS_PER_SECOND = 20
 
 const store = useShowStore()
 const freeNotes = ref('')
@@ -26,6 +26,7 @@ watch(
   () => store.selectedSong?.status,
   (status) => {
     if (status !== 'ready') ui.trimming = false
+    if (status !== 'recorded') ui.copyingIntoSongs = false
   },
 )
 
@@ -33,6 +34,7 @@ watch(
   () => store.selectedSong?.id,
   () => {
     ui.trimming = false
+    ui.copyingIntoSongs = false
     freeNotes.value = store.selectedSong?.freeNotes ?? ''
     recordingName.value = store.selectedSong?.name ?? ''
   },
@@ -66,18 +68,17 @@ function onInput(): void {
   }, 500)
 }
 
-const elapsed = computed(() => {
-  const total = Math.floor(store.recordingPeaks.length / LIVE_PEAKS_PER_SECOND)
-  const mm = Math.floor(total / 60)
-  const ss = total % 60
-  return `${mm}:${ss.toString().padStart(2, '0')}`
-})
+const elapsed = computed(() => formatClock(store.recordingElapsedSeconds))
+
+// a take past the processing limit can't be auto-processed (only copied into songs), so the box is forced off
+const autoProcess = ref(true)
+const processMaxSeconds = computed(() => store.show?.settings.processMaxSeconds ?? 30 * 60)
+const tooLongToProcess = computed(() => store.recordingElapsedSeconds > processMaxSeconds.value)
 
 async function stopAndSave(): Promise<void> {
-  if (!recordingName.value.trim()) return
   window.clearTimeout(nameTimer)
   nameTimer = undefined
-  await api.stopAndSaveRecording(recordingName.value.trim())
+  await api.stopAndSaveRecording(recordingName.value.trim(), autoProcess.value && !tooLongToProcess.value)
 }
 
 async function stopAndDiscard(): Promise<void> {
@@ -102,7 +103,9 @@ const syncColor = computed(() => (syncPhase.value === 'tracking' ? '#3ecf5f' : '
 
 function formatClock(seconds: number): string {
   const total = Math.floor(seconds)
-  return `${Math.floor(total / 60)}:${(total % 60).toString().padStart(2, '0')}`
+  const h = Math.floor(total / 3600)
+  const mm = Math.floor((total % 3600) / 60).toString().padStart(h ? 2 : 1, '0')
+  return `${h ? `${h}:` : ''}${mm}:${(total % 60).toString().padStart(2, '0')}`
 }
 
 const phaseLabel = computed(() => {
@@ -131,6 +134,11 @@ async function toggleSync(): Promise<void> {
       :key="store.selectedSong.id"
       @close="ui.trimming = false"
     />
+    <CopyIntoSongsPanel
+      v-else-if="ui.copyingIntoSongs && store.selectedSong.status === 'recorded'"
+      :key="store.selectedSong.id"
+      @close="ui.copyingIntoSongs = false"
+    />
     <template v-else>
     <template v-if="store.selectedSong.status === 'recording'">
       <div class="recording-header">
@@ -139,13 +147,21 @@ async function toggleSync(): Promise<void> {
         <span class="elapsed">{{ elapsed }}</span>
       </div>
       <div class="recording-actions">
-        <button :disabled="!recordingName.trim()" @click="stopAndSave">Stop &amp; Save</button>
+        <button @click="stopAndSave">Stop &amp; Save</button>
         <button @click="stopAndDiscard">Stop &amp; Discard</button>
+        <label
+          class="auto-process"
+          :title="tooLongToProcess ? `Takes over ${processMaxSeconds / 60} minutes can only be copied into songs` : ''"
+        >
+          <input type="checkbox" :checked="autoProcess && !tooLongToProcess" :disabled="tooLongToProcess" @change="autoProcess = ($event.target as HTMLInputElement).checked" />
+          auto-start processing
+        </label>
       </div>
     </template>
     <template v-else>
       <div class="title-row">
-        <h2>{{ store.selectedSong.name }}</h2>
+        <h2 v-if="store.selectedSong.name">{{ store.selectedSong.name }}</h2>
+        <h2 v-else class="untitled">(untitled song)</h2>
         <div class="title-actions">
           <button class="rename-btn" data-actions-trigger @click="toggleManage">Manage ▾</button>
         </div>
@@ -161,6 +177,17 @@ async function toggleSync(): Promise<void> {
           </span>
         </template>
       </div>
+      <div v-if="store.selectedSong.status === 'recorded'" class="sync-row">
+        <button v-if="canProcess(store.selectedSong)" class="sync-btn" @click="processSong(store.selectedSong)">Process</button>
+        <button class="sync-btn" @click="copyIntoSongs(store.selectedSong)">Copy into songs</button>
+        <span v-if="!canProcess(store.selectedSong)" class="note">
+          Over {{ processMaxSeconds / 60 }} minutes: can only be copied into songs
+        </span>
+      </div>
+      <div v-else-if="store.selectedSong.status === 'queued'" class="sync-row">
+        <span class="note">Queued for processing</span>
+        <button class="sync-btn" @click="cancelProcessing(store.selectedSong)">Cancel</button>
+      </div>
     </template>
     <p v-if="store.selectedSong.status === 'processing'">
       {{ Math.round((store.selectedSong.processingProgress ?? 0) * 100) }}% done<template v-if="store.selectedSong.processingMessage">, {{ store.selectedSong.processingMessage }}</template>
@@ -170,7 +197,7 @@ async function toggleSync(): Promise<void> {
       <button class="dismiss-btn" @click="dismissedError = store.selectedSong.processingError">Dismiss</button>
     </p>
     <textarea v-model="freeNotes" placeholder="Free notes for this song…" @input="onInput" />
-    <TimelineNotesPanel v-if="['recording', 'ready', 'syncing'].includes(store.selectedSong.status)" />
+    <TimelineNotesPanel v-if="['recording', 'recorded', 'ready', 'syncing'].includes(store.selectedSong.status)" />
     </template>
   </div>
   <div class="song-panel empty" v-else>Select a song</div>
@@ -243,6 +270,20 @@ h2 {
   border: 1px solid;
   border-radius: 1rem;
 }
+.untitled {
+  color: #777;
+}
+.note {
+  font-size: 0.85rem;
+  color: #aaa;
+}
+.auto-process {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+  margin-left: 0.4rem;
+}
 textarea {
   flex: none;
   height: 64px;
@@ -280,6 +321,7 @@ textarea {
 }
 .recording-actions {
   display: flex;
+  align-items: center;
   gap: 0.5rem;
   margin-bottom: 0.6rem;
 }

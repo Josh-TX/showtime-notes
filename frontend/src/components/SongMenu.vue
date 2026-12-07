@@ -15,6 +15,8 @@ const animate = ref(false)
 watch(() => ui.isSmall, () => (animate.value = false), { flush: 'sync' })
 watch(() => ui.menuOpen, () => (animate.value = true), { flush: 'sync' })
 const ctx = ref<{ song: SongSummary; x: number; y: number } | null>(null)
+const setlistSongs = computed(() => (store.show?.songs ?? []).filter((s) => s.status !== 'recorded'))
+const rawTakes = computed(() => (store.show?.songs ?? []).filter((s) => s.status === 'recorded'))
 const recModal = ref<InstanceType<typeof NewRecordingModal> | null>(null)
 
 function select(song: SongSummary): void {
@@ -45,7 +47,7 @@ function startDrag(e: PointerEvent, song: SongSummary): void {
 function onPointerMove(e: PointerEvent): void {
   ghost.value.x = e.clientX
   ghost.value.y = e.clientY
-  const rows = listEl.value?.querySelectorAll<HTMLElement>('.song-row') ?? []
+  const rows = listEl.value?.querySelectorAll<HTMLElement>('.song-row:not(.raw)') ?? []
   overId.value = null
   for (const row of rows) {
     const r = row.getBoundingClientRect()
@@ -85,6 +87,14 @@ function onPointerUp(): void {
   api.reorderSongs(ids)
 }
 
+function formatDuration(seconds: number | null): string {
+  const total = Math.floor(seconds ?? 0)
+  const h = Math.floor(total / 3600)
+  const mm = Math.floor((total % 3600) / 60)
+  const ss = total % 60
+  return `${h ? `${h}:${mm.toString().padStart(2, '0')}` : mm}:${ss.toString().padStart(2, '0')}`
+}
+
 function targetSyncColor(): string {
   return store.show?.sync.phase === 'tracking' ? '#3ecf5f' : '#e0c33e'
 }
@@ -96,7 +106,7 @@ function targetSyncColor(): string {
     <div class="menu-panel">
     <div ref="listEl" class="song-list" :class="{ reordering: dragId }">
       <div
-        v-for="song in store.show?.songs ?? []"
+        v-for="song in setlistSongs"
         :key="song.id"
         class="song-row"
         :class="{
@@ -113,6 +123,7 @@ function targetSyncColor(): string {
           <span v-else class="name untitled">(untitled song)</span>
           <span v-if="song.status === 'recording'" class="rec-dot" />
           <ProcessingGears v-else-if="song.status === 'processing'" :size="16" />
+          <span v-else-if="song.status === 'queued'" class="queued" title="Queued for processing">queued</span>
           <SyncArrows v-else-if="song.id === store.show?.sync.targetSongId" :color="targetSyncColor()" :size="16" />
         </div>
         <span class="drag-handle" title="Drag to reorder" @pointerdown="startDrag($event, song)">⠿</span>
@@ -120,6 +131,23 @@ function targetSyncColor(): string {
       <div class="new-rec-row">
         <span class="new-rec-link" @click="recModal?.openModal()">New Recording</span>
       </div>
+      <template v-if="rawTakes.length">
+        <div class="section-heading">Raw takes</div>
+        <div
+          v-for="song in rawTakes"
+          :key="song.id"
+          class="song-row raw"
+          :class="{ selected: song.id === store.selectedSongId }"
+          :data-id="song.id"
+          @contextmenu.prevent="ctx = { song, x: $event.clientX, y: $event.clientY }"
+        >
+          <div class="song-main" @click="select(song)">
+            <span v-if="song.name" class="name">{{ song.name }}</span>
+            <span v-else class="name untitled">(untitled song)</span>
+            <span class="duration">{{ formatDuration(song.durationSeconds) }}</span>
+          </div>
+        </div>
+      </template>
     </div>
     </div>
     <SongActionsMenu v-if="ctx" :song="ctx.song" :x="ctx.x" :y="ctx.y" @close="ctx = null" />
@@ -292,6 +320,20 @@ function targetSyncColor(): string {
   50% {
     opacity: 0.3;
   }
+}
+.section-heading {
+  padding: 0.4rem 0.5rem 0.2rem;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #888;
+  border-bottom: 1px solid #2a2a2a;
+}
+.duration,
+.queued {
+  font-size: 0.75rem;
+  color: #888;
+  padding-right: 0.5rem;
 }
 .new-rec-row {
   display: flex;

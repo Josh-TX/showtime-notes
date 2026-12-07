@@ -10,7 +10,7 @@ import { PositionSmoother, type BarState } from './smoothing'
 import ScaleBar from './ScaleBar.vue'
 import { ui } from '../store/ui'
 import { isPinchTouch, isZoomWheel, useTimelineZoom } from './useTimelineZoom'
-import { PEAKS_PER_SECOND, computeTiles, drawWaveformTile, prepareTile } from './timelineDraw'
+import { PEAKS_PER_SECOND, computeTiles, downsampleMax, drawLoudnessTile, drawWaveformTile, prepareTile, stretchLoudness } from './timelineDraw'
 
 const CONFIDENCE_BAR_ALPHA = 0.7
 const CONFIDENCE_BAR_BG_ALPHA = 0.03
@@ -66,6 +66,15 @@ const trimBarsLeftPx = computed(() => {
   return lefts
 })
 
+// colored spans for the copy-into-songs panel (one per song row)
+const copyIntoSongsSpans = computed(() =>
+  (ui.copyIntoSongsPreview ?? []).map((r) => ({
+    left: positionToLeft(r.start),
+    width: Math.max(2, (r.end - r.start) * pixelsPerSecond.value),
+    color: r.color,
+  })),
+)
+
 function positionToLeft(position: number): number {
   return startWidthPx.value + position * pixelsPerSecond.value
 }
@@ -106,11 +115,29 @@ function drawConfidenceBar(ctx: CanvasRenderingContext2D, x: number, width: numb
   ctx.fillRect(x, canvasHeight - filledHeight, width, filledHeight)
 }
 
+// A recorded (unprocessed) song only has a coarse loudness trace: downsampled and contrast-stretched once per waveform.
+const LOUDNESS_PEAKS_PER_SECOND = 10
+const LOUDNESS_DOWNSAMPLE = 50 / LOUDNESS_PEAKS_PER_SECOND
+let loudnessCache: { src: number[]; display: number[] } | null = null
+function displayLoudness(src: number[]): number[] {
+  if (loudnessCache?.src !== src) {
+    const display: number[] = []
+    stretchLoudness(downsampleMax(src, LOUDNESS_DOWNSAMPLE), display, LOUDNESS_PEAKS_PER_SECOND)
+    loudnessCache = { src, display }
+  }
+  return loudnessCache.display
+}
+
 function drawWaveform(): void {
   const waveform = store.waveform
   for (const tile of tiles.value) {
     const ctx = prepareTile(waveTileCanvases[tile.index], tile, totalHeightPx.value)
-    if (ctx && waveform) drawWaveformTile(ctx, tile, totalHeightPx.value, pixelsPerSecond.value, waveform)
+    if (!ctx || !waveform) continue
+    if (waveform.loudness) {
+      drawLoudnessTile(ctx, tile, pixelsPerSecond.value, displayLoudness(waveform.loudness), LOUDNESS_PEAKS_PER_SECOND)
+    } else {
+      drawWaveformTile(ctx, tile, totalHeightPx.value, pixelsPerSecond.value, waveform)
+    }
   }
 }
 
@@ -248,8 +275,9 @@ const SPEEDS = ['1x', '2x', '3x', '4x'] as const
 const stem = computed(() => songPlayer.stem)
 const speedLabel = computed(() => `${songPlayer.speed}x` as (typeof SPEEDS)[number])
 
-// Playback is only available on ready songs (so never while syncing)
-const playbackAllowed = computed(() => store.selectedSong?.status === 'ready')
+// Playback is only available on ready songs (so never while syncing), and on recorded takes (via their preview)
+const playbackAllowed = computed(() => ['ready', 'recorded'].includes(store.selectedSong?.status ?? ''))
+const hasStems = computed(() => store.selectedSong?.status !== 'recorded')
 const playbackVisible = playbackAllowed
 const isSynced = computed(() => !!store.selectedSongId && store.show?.sync.targetSongId === store.selectedSongId)
 
@@ -419,6 +447,7 @@ onUnmounted(() => {
           </svg>
         </button>
         <RadioButtonGroup
+          v-if="hasStems"
           :model-value="stem"
           :options="STEMS"
           font-size="1.1rem"
@@ -506,6 +535,12 @@ onUnmounted(() => {
             />
           </div>
           <TimelineNotes :start-width-px="startWidthPx" :pixels-per-second="pixelsPerSecond" :beats="store.waveform?.beats" :downbeats="store.waveform?.downbeats" />
+          <div
+            v-for="(span, i) in copyIntoSongsSpans"
+            :key="`copyIntoSongs${i}`"
+            class="copy-into-songs-span"
+            :style="{ left: `${span.left}px`, width: `${span.width}px`, '--range-color': span.color }"
+          />
           <div v-for="(left, i) in trimBarsLeftPx" :key="`trim${i}`" class="trim-bar" :style="{ left: `${left}px` }" />
           <div
             v-if="playbackVisible"
@@ -647,6 +682,17 @@ onUnmounted(() => {
   height: 100%;
   background: rgb(133, 74, 209);
   pointer-events: none;
+}
+.copy-into-songs-span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 7;
+  pointer-events: none;
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--range-color) 18%, transparent);
+  border-left: 2px solid var(--range-color);
+  border-right: 2px solid var(--range-color);
 }
 .trim-bar {
   position: absolute;

@@ -15,6 +15,20 @@ export function canTrim(song: SongSummary): boolean {
   return song.status === 'ready'
 }
 
+// recorded songs only get process / copy-into-songs; processed ones get duplicate / trim
+export function canProcess(song: SongSummary): boolean {
+  const max = useShowStore().show?.settings.processMaxSeconds ?? 0
+  return song.status === 'recorded' && (song.durationSeconds ?? 0) <= max
+}
+
+export function processTitle(song: SongSummary): string {
+  return canProcess(song) ? '' : 'Too long to process; copy it into songs instead'
+}
+
+export function canCopyIntoSongs(song: SongSummary): boolean {
+  return song.status === 'recorded' && !!song.durationSeconds
+}
+
 export function duplicateTitle(song: SongSummary): string {
   return canDuplicate(song) ? '' : 'Song must be ready to duplicate'
 }
@@ -44,7 +58,29 @@ export async function trimSong(song: SongSummary): Promise<void> {
   ui.trimming = true
 }
 
+export async function processSong(song: SongSummary): Promise<void> {
+  if (canProcess(song)) await api.processSong(song.id)
+}
+
+export async function cancelProcessing(song: SongSummary): Promise<void> {
+  await api.cancelProcessing(song.id)
+}
+
+export async function copyIntoSongs(song: SongSummary): Promise<void> {
+  if (!canCopyIntoSongs(song)) return
+  const store = useShowStore()
+  if (store.selectedSongId !== song.id) {
+    await store.selectSong(song.id)
+    await nextTick()
+  }
+  ui.copyingIntoSongs = true
+}
+
 export async function deleteSong(song: SongSummary): Promise<void> {
   if (!window.confirm(`Delete "${song.name}"? This cannot be undone.`)) return
-  await api.deleteSong(song.id)
+  try {
+    await api.deleteSong(song.id)
+  } catch (err) {
+    window.alert(err instanceof Error ? err.message.replace(/^.*failed: \d+ /, '') : String(err))
+  }
 }

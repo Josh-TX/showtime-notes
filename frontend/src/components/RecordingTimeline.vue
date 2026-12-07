@@ -21,12 +21,19 @@ const scrollbarHeightPx = ref(0)
 const followLive = ref(true)
 
 const pixelsPerSecond = computed(() => viewportWidthPx.value / clientSettings.timelineWidthSeconds)
-const elapsedSeconds = computed(() => store.recordingPeaks.length / LIVE_PEAKS_PER_SECOND)
+const elapsedSeconds = computed(() => store.recordingElapsedSeconds)
+// Only the newest part of a long take is drawn (and has canvases): older peaks were dropped from the store.
+const droppedPeaks = computed(() => store.recordingPeaksOffset)
 // The live edge sits at the right edge of the container (100% offset), so the left padding is a full viewport.
 const startWidthPx = computed(() => viewportWidthPx.value)
 const canvasWidthPx = computed(() => Math.max(1, elapsedSeconds.value * pixelsPerSecond.value))
 const timelineWidthPx = computed(() => startWidthPx.value + canvasWidthPx.value)
 const tiles = computed(() => computeTiles(canvasWidthPx.value))
+const visibleTiles = computed(() => {
+  const firstDrawnPx = (droppedPeaks.value / LIVE_PEAKS_PER_SECOND) * pixelsPerSecond.value
+  return tiles.value.filter((t) => t.left + t.width > firstDrawnPx)
+})
+let drawnDroppedPeaks = 0
 
 function formatElapsed(seconds: number): string {
   const total = Math.floor(seconds)
@@ -37,14 +44,20 @@ function formatElapsed(seconds: number): string {
 
 // Redraws every tile that reaches past `fromSeconds`; tiles entirely before it can't have changed.
 function draw(fromSeconds = 0): void {
+  if (droppedPeaks.value !== drawnDroppedPeaks) {
+    // the store dropped old peaks, so the stretched values no longer line up: recompute and redraw everything
+    drawnDroppedPeaks = droppedPeaks.value
+    displayPeaks.length = 0
+    fromSeconds = 0
+  }
   const fromPx = fromSeconds * pixelsPerSecond.value
   const height = viewportHeightPx.value
   stretchLoudness(store.recordingPeaks, displayPeaks, LIVE_PEAKS_PER_SECOND)
-  for (const tile of tiles.value) {
+  for (const tile of visibleTiles.value) {
     if (tile.left + tile.width < fromPx) continue
     const ctx = prepareTile(tileCanvases[tile.index], tile, height)
     if (!ctx) continue
-    drawLoudnessTile(ctx, tile, pixelsPerSecond.value, displayPeaks, LIVE_PEAKS_PER_SECOND)
+    drawLoudnessTile(ctx, tile, pixelsPerSecond.value, displayPeaks, LIVE_PEAKS_PER_SECOND, droppedPeaks.value)
   }
 }
 
@@ -121,7 +134,7 @@ onUnmounted(() => resizeObserver?.disconnect())
         <div class="start-area" :style="{ width: `${startWidthPx}px` }"></div>
         <div class="wave-tiles" :style="{ left: `${startWidthPx}px`, width: `${canvasWidthPx}px` }">
           <canvas
-            v-for="tile in tiles"
+            v-for="tile in visibleTiles"
             :key="tile.index"
             :ref="(el) => (tileCanvases[tile.index] = el as HTMLCanvasElement | null)"
             class="tile-canvas"

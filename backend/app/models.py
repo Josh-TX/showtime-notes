@@ -15,6 +15,8 @@ class ApiModel(BaseModel):
 
 class SongStatus(str, Enum):
     RECORDING = "recording"
+    RECORDED = "recorded"  # take finished, audio on disk, not queued/processing (long takes stay here, only copied into songs)
+    QUEUED = "queued"  # waiting in the serial processing queue
     PROCESSING = "processing"
     READY = "ready"
     SYNCING = "syncing"  # this song is the sync target; see SyncState.phase for acquiring vs. tracking
@@ -76,6 +78,9 @@ class Song(ApiModel):
     processing_progress: float | None = None  # 0-1, set while status == processing
     processing_message: str | None = None  # what's happening next, set while status == processing
     processing_error: str | None = None
+    # set on songs made by "copy into songs": their audio is a range of the source song's recording.pcm
+    source_song_id: str | None = None
+    source_start_seconds: float | None = None
 
 
 class SongSummary(ApiModel):
@@ -146,6 +151,8 @@ class ClientInfo(ApiModel):
 
 class ServerSettings(ApiModel):
     acquire_start_range_seconds: float
+    process_max_seconds: float  # a recorded song longer than this can't be processed, only copied into songs
+    recording_max_seconds: float
     input_gain_db: float  # listener applies this gain to its input before streaming; not shown on the settings page
 
 

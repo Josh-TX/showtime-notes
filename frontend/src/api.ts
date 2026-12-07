@@ -16,13 +16,17 @@ export const api = {
   getState: () => request<ShowInfo>('GET', '/state'),
   getSong: (id: string) => request<Song>('GET', `/songs/${id}`),
   getWaveform: (id: string) => request<Waveform>('GET', `/songs/${id}/waveform`),
-  getRecordingPeaks: (id: string) => request<{ peaks: number[] }>('GET', `/songs/${id}/recording-peaks`),
+  getRecordingPeaks: (id: string) => request<{ offset: number; peaks: number[] }>('GET', `/songs/${id}/recording-peaks`),
   audioUrl: (id: string, stem: 'original' | 'vocals' | 'novocals') => `/api/songs/${id}/audio/${stem}`,
 
   renameSong: (id: string, name: string) => request<Song>('POST', `/songs/${id}/rename`, { name }),
   duplicateSong: (id: string, name: string) => request<Song>('POST', `/songs/${id}/duplicate`, { name }),
   trimSong: (id: string, trim: { trimStartSeconds: number | null; trimEndSeconds: number | null }) =>
     request<Song>('POST', `/songs/${id}/trim`, trim),
+  processSong: (id: string) => request<Song>('POST', `/songs/${id}/process`),
+  cancelProcessing: (id: string) => request<void>('POST', `/songs/${id}/cancel-processing`),
+  copyIntoSongs: (id: string, ranges: { name: string; startSeconds: number; endSeconds: number }[]) =>
+    request<Song[]>('POST', `/songs/${id}/copy-into-songs`, { ranges }),
   deleteSong: (id: string) => request<void>('DELETE', `/songs/${id}`),
   reorderSongs: (songIds: string[]) => request<void>('POST', '/songs/reorder', { songIds }),
   setFreeNotes: (id: string, text: string) => request<Song>('PUT', `/songs/${id}/free-notes`, { text }),
@@ -48,7 +52,8 @@ export const api = {
     request<{ endTsMs: number; endPeakIndex: number; peaksPerSecond: number; peaks: number[] }>('GET', '/recording/preview'),
   startRecording: (name: string, clickTsMs: number, offsetSeconds: number) =>
     request<Song>('POST', '/recording/start', { name, clickTsMs, offsetSeconds }),
-  stopAndSaveRecording: (name: string) => request<Song>('POST', '/recording/stop-and-save', { name }),
+  stopAndSaveRecording: (name: string, autoProcess: boolean) =>
+    request<Song>('POST', '/recording/stop-and-save', { name, autoProcess }),
   stopAndDiscardRecording: () => request<void>('POST', '/recording/stop-and-discard'),
 
   startSync: (songId: string, mode: AcquireMode, viewportLoSeconds?: number, viewportHiSeconds?: number) =>

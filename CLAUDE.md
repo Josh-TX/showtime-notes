@@ -13,7 +13,9 @@ Song - The core entity of showtime notes. The song contains audio we recorded, i
 Buffer - The live audio that the server stores. Normally is just a few seconds, but can be larger if recording.
 Recording - Used to create songs. Forces the buffer to preserve audio from moment you start recording. 1 acive recording per server, but can be managed by any client.
 Processing - When a recording is finished and saved, it has to be processed, which entails computing the vocal/novocal split and the beats.
-Song status - A song could be in the following statuses: recording, finished-recording, processing, ready, syncing.
+Song status - A song could be in the following statuses: recording, recorded, queued, processing, ready, syncing.
+Recorded - A finished take whose raw audio is on disk but isn't processed.
+Queued - Waiting in the server's serial processing queue
 Syncing - A song is "syncing" while it's the active sync target, whether or not a lock has been acquired yet. Split into two phases (see Phase below).
 Phase - Sub-state of syncing: "acquiring" or "tracking".
 acquiring (phase) - We're trying to match live with a position in a recorded song, but we haven't acquired a confident lock yet.
