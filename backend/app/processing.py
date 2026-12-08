@@ -14,7 +14,9 @@ import numpy as np
 import soundfile as sf
 
 from . import chroma, storage
-from .config import CAPTURE_SR, DATA_DIR, ORIGINAL_MP3_COMPRESSION_LEVEL, STORAGE_MP3_COMPRESSION_LEVEL
+from .config import (
+    CAPTURE_SR, DATA_DIR, ORIGINAL_MP3_COMPRESSION_LEVEL, PREVIEW_MP3_COMPRESSION_LEVEL, STORAGE_MP3_COMPRESSION_LEVEL,
+)
 
 PEAKS_PER_SECOND = 30
 MIN_TRIMMED_SECONDS = 10.0
@@ -180,68 +182,110 @@ def _resample(mono: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
     return np.interp(dst_x, src_x, mono).astype(np.float32)
 
 
-def trim_song(
-    song_id: str, trim_start_seconds: float, trim_end_seconds: float, on_progress: ProgressCB
+def _slice_song(
+    src_id: str, out_dir: Path, start_seconds: float, end_seconds: float, on_progress: ProgressCB
 ) -> tuple[float, float]:
-    """Blocking. Removes trim_start_seconds from the front and trim_end_seconds from the back of the stored audio
-    and recomputes peaks and chroma from the trimmed audio; beats are filtered and shifted. No demucs/beat_this.
-    Everything is written to a temp dir and swapped in only once all of it succeeded. Returns (new duration,
-    actual start) in seconds, the cut being sample-exact on the original mix. Raises ValueError for a range that
-    trims nothing or leaves too little."""
-    import os
-    import shutil
-
+    """Blocking. Writes the [start, end) range of a ready song's stems (as mp3s), peaks, shifted beats and chroma into
+    out_dir, recomputing peaks and chroma from the sliced audio. No demucs/beat_this. Returns (new duration, actual
+    start) in seconds, the cut being sample-exact on the original mix. Raises ValueError for an invalid range."""
     on_progress(0.05, "reading audio")
     stems = {}
     for stem in ("original", "vocals", "novocals"):
-        data, sr = sf.read(str(storage.audio_path(song_id, stem)), dtype="float32", always_2d=True)
+        data, sr = sf.read(str(storage.audio_path(src_id, stem)), dtype="float32", always_2d=True)
         stems[stem] = (data.mean(axis=1), sr)
 
     orig_sr = stems["original"][1]
     total = len(stems["original"][0])
-    start_idx = int(round(trim_start_seconds * orig_sr))
-    end_idx = total - int(round(trim_end_seconds * orig_sr))
-    if start_idx == 0 and end_idx == total:
-        raise ValueError("nothing to trim")
+    start_idx = max(0, int(round(start_seconds * orig_sr)))
+    end_idx = min(total, int(round(end_seconds * orig_sr)))
     if (end_idx - start_idx) / orig_sr < MIN_TRIMMED_SECONDS:
-        raise ValueError(f"trimmed song must be at least {MIN_TRIMMED_SECONDS:g} seconds")
+        raise ValueError(f"song must be at least {MIN_TRIMMED_SECONDS:g} seconds")
     actual_start, actual_end = start_idx / orig_sr, end_idx / orig_sr
+
+    sliced = {}
+    for i, (stem, (mono, sr)) in enumerate(stems.items()):
+        on_progress(0.15 + 0.15 * i, f"encoding {stem}")
+        piece = mono[int(round(actual_start * sr)) : int(round(actual_end * sr))]
+        sliced[stem] = (piece, sr)
+        level = ORIGINAL_MP3_COMPRESSION_LEVEL if stem == "original" else STORAGE_MP3_COMPRESSION_LEVEL
+        _write_mp3(piece, sr, out_dir / f"{stem}.mp3", level)
+
+    on_progress(0.7, "computing waveforms")
+    vocals, vocals_sr = sliced["vocals"]
+    novocals, novocals_sr = sliced["novocals"]
+    peaks = _peaks_pair(_rms(vocals, vocals_sr), _rms(novocals, novocals_sr))
+
+    on_progress(0.85, "computing chroma")
+    original, _ = sliced["original"]
+    features = chroma.compute_chroma(_resample(original, orig_sr, chroma.SR))
+
+    old_beats = storage.load_beats(src_id)
+    beats = {
+        key: [round(t - actual_start, 6) for t in old_beats[key] if actual_start <= t < actual_end]
+        for key in ("beats", "downbeats")
+    }
+
+    (out_dir / "peaks.json").write_text(json.dumps({"vocals": peaks[0], "novocals": peaks[1]}))
+    (out_dir / "beats.json").write_text(json.dumps(beats))
+    np.save(out_dir / "chroma.npy", features)
+    return (end_idx - start_idx) / orig_sr, actual_start
+
+
+def trim_song(song_id: str, start_seconds: float, end_seconds: float, on_progress: ProgressCB) -> tuple[float, float]:
+    """Blocking. Keeps only [start_seconds, end_seconds) of a ready song's stored audio (see _slice_song). Everything
+    is written to a temp dir and swapped in only once all of it succeeded. Returns (new duration, actual start)."""
+    import os
+    import shutil
 
     tmp_dir = storage.song_dir(song_id) / ".trim-tmp"
     shutil.rmtree(tmp_dir, ignore_errors=True)
     tmp_dir.mkdir()
     try:
-        sliced = {}
-        for i, (stem, (mono, sr)) in enumerate(stems.items()):
-            on_progress(0.15 + 0.15 * i, f"encoding {stem}")
-            piece = mono[int(round(actual_start * sr)) : int(round(actual_end * sr))]
-            sliced[stem] = (piece, sr)
-            level = ORIGINAL_MP3_COMPRESSION_LEVEL if stem == "original" else STORAGE_MP3_COMPRESSION_LEVEL
-            _write_mp3(piece, sr, tmp_dir / f"{stem}.mp3", level)
-
-        on_progress(0.7, "computing waveforms")
-        vocals, vocals_sr = sliced["vocals"]
-        novocals, novocals_sr = sliced["novocals"]
-        peaks = _peaks_pair(_rms(vocals, vocals_sr), _rms(novocals, novocals_sr))
-
-        on_progress(0.85, "computing chroma")
-        original, _ = sliced["original"]
-        features = chroma.compute_chroma(_resample(original, orig_sr, chroma.SR))
-
-        old_beats = storage.load_beats(song_id)
-        beats = {
-            key: [round(t - actual_start, 6) for t in old_beats[key] if actual_start <= t < actual_end]
-            for key in ("beats", "downbeats")
-        }
-
-        (tmp_dir / "peaks.json").write_text(json.dumps({"vocals": peaks[0], "novocals": peaks[1]}))
-        (tmp_dir / "beats.json").write_text(json.dumps(beats))
-        np.save(tmp_dir / "chroma.npy", features)
-
+        duration, actual_start = _slice_song(song_id, tmp_dir, start_seconds, end_seconds, on_progress)
         on_progress(0.95, "saving")
         for f in tmp_dir.iterdir():
             os.replace(f, storage.song_dir(song_id) / f.name)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     on_progress(1.0, "done")
-    return (end_idx - start_idx) / orig_sr, actual_start
+    return duration, actual_start
+
+
+def copy_song_range(
+    src_id: str, dst_id: str, start_seconds: float, end_seconds: float, on_progress: ProgressCB
+) -> tuple[float, float]:
+    """Blocking. Writes [start, end) of ready song src_id into the (new) song dst_id's directory. Returns (duration,
+    actual start) in seconds."""
+    duration, actual_start = _slice_song(src_id, storage.song_dir(dst_id), start_seconds, end_seconds, on_progress)
+    on_progress(1.0, "done")
+    return duration, actual_start
+
+
+def trim_recording(song_id: str, start_seconds: float, end_seconds: float) -> tuple[float, float, list[float]]:
+    """Blocking. Keeps only [start, end) of a recorded take's raw PCM and rebuilds its preview.mp3 and loudness trace.
+    Files are replaced only after all are built. Returns (new duration, actual start, loudness peaks)."""
+    import os
+
+    from .audio_buffer import level_from_samples, LIVE_PEAKS_PER_SECOND
+
+    pcm = storage.read_pcm(song_id)
+    start_idx = max(0, int(round(start_seconds * CAPTURE_SR)))
+    end_idx = min(len(pcm), int(round(end_seconds * CAPTURE_SR)))
+    if (end_idx - start_idx) / CAPTURE_SR < MIN_TRIMMED_SECONDS:
+        raise ValueError(f"song must be at least {MIN_TRIMMED_SECONDS:g} seconds")
+    piece = pcm[start_idx:end_idx]
+
+    d = storage.song_dir(song_id)
+    pcm_tmp, preview_tmp = d / "recording.pcm.tmp", d / "preview.tmp.mp3"
+    try:
+        piece.astype("<i2", copy=False).tofile(pcm_tmp)
+        _write_mp3(piece.astype(np.float32) / 32768.0, CAPTURE_SR, preview_tmp, PREVIEW_MP3_COMPRESSION_LEVEL)
+        win = int(CAPTURE_SR / LIVE_PEAKS_PER_SECOND)
+        n = len(piece) // win
+        peaks = [level_from_samples(w) for w in piece[: n * win].reshape(n, win)]
+        os.replace(preview_tmp, storage.preview_path(song_id))
+        os.replace(pcm_tmp, storage.recording_pcm_path(song_id))
+    finally:
+        pcm_tmp.unlink(missing_ok=True)
+        preview_tmp.unlink(missing_ok=True)
+    return len(piece) / CAPTURE_SR, start_idx / CAPTURE_SR, peaks

@@ -8,6 +8,7 @@ import {
   cancelProcessing,
   canCancelProcessing,
   copyIntoSongs,
+  copyIntoSongsTitle,
   deleteSong,
   duplicateSong,
   duplicateTitle,
@@ -64,10 +65,12 @@ onUnmounted(() => {
       <template v-if="song.status === 'recorded'">
         <button :disabled="!canProcess(song)" :title="processTitle(song)" @click="run(processSong)">Process</button>
         <button class="trim" :disabled="!canCopyIntoSongs(song)" @click="run(copyIntoSongs)">Copy into songs</button>
+        <button class="trim" :disabled="!canTrim(song)" :title="trimTitle(song)" @click="run(trimSong)">Trim</button>
       </template>
       <button v-else-if="canCancelProcessing(song)" @click="run(cancelProcessing)">Cancel processing</button>
       <template v-else>
         <button :disabled="!canDuplicate(song)" :title="duplicateTitle(song)" @click="run(duplicateSong)">Duplicate</button>
+        <button class="trim" :disabled="!canCopyIntoSongs(song)" :title="copyIntoSongsTitle(song)" @click="run(copyIntoSongs)">Copy into songs</button>
         <button class="trim" :disabled="!canTrim(song)" :title="trimTitle(song)" @click="run(trimSong)">Trim</button>
       </template>
       <button class="delete" @click="run(deleteSong)">Delete</button>

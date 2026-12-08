@@ -331,18 +331,132 @@ async def _finish_failed(song_id: str, error: str | None) -> None:
     await state.save_and_broadcast_song(song)
 
 
-async def start_trim(song_id: str, trim_start_seconds: float, trim_end_seconds: float) -> Song:
+async def copy_into_songs(source_id: str, ranges: list[tuple[str, float, float]]) -> list[Song]:
+    """Makes one queued song per (name, start, end) range of a recorded song, appended to the show in order. Timeline
+    notes inside a range come along, shifted to the new song's time. Each copied song reads its audio straight from the
+    source's recording.pcm (so the source can't be deleted while a copied song is pending)."""
+    source = state.songs[source_id]
+    songs: list[Song] = []
+    for name, start, end in ranges:
+        song = Song(
+            id=uuid.uuid4().hex[:12],
+            name=name.strip(),
+            status=SongStatus.QUEUED,
+            duration_seconds=end - start,
+            timeline_notes=_notes_in_range(source, start, end),
+            source_song_id=source_id,
+            source_start_seconds=start,
+        )
+        storage.song_dir(song.id, create=True)
+        storage.save_song_meta(song)
+        state.songs[song.id] = song
+        state.song_order.append(song.id)
+        songs.append(song)
+    state.persist_show()
+    await state.broadcast_show()
+    for song in songs:
+        await enqueue(song.id)
+    return songs
+
+
+def _notes_in_range(source: Song, start: float, end: float) -> list[TimelineNote]:
+    return [
+        TimelineNote(**{**n.model_dump(), "id": uuid.uuid4().hex[:12], "time_seconds": n.time_seconds - start})
+        for n in source.timeline_notes
+        if start <= n.time_seconds <= end
+    ]
+
+
+_ready_copy_sources: dict[str, int] = {}  # ready source id -> slices still being written from it
+
+
+def has_pending_copied_songs(source_id: str) -> bool:
+    return _ready_copy_sources.get(source_id, 0) > 0 or any(
+        s.source_song_id == source_id and s.status in (SongStatus.QUEUED, SongStatus.PROCESSING)
+        for s in state.songs.values()
+    )
+
+
+async def copy_ready_into_songs(source_id: str, ranges: list[tuple[str, float, float]]) -> list[Song]:
+    """Makes one song per (name, start, end) range of a ready song by slicing its stems/beats (no Demucs). The source is
+    untouched. Each new song is appended to the show as `processing` (not cancellable) and becomes `ready` when its
+    slice is written; the slices run one after another in the background."""
+    source = state.songs[source_id]
+    songs: list[Song] = []
+    for name, start, end in ranges:
+        song = Song(
+            id=uuid.uuid4().hex[:12],
+            name=name.strip(),
+            status=SongStatus.PROCESSING,
+            duration_seconds=end - start,
+            timeline_notes=_notes_in_range(source, start, end),
+            processing_progress=0.0,
+            processing_message="waiting",
+        )
+        storage.song_dir(song.id, create=True)
+        storage.save_song_meta(song)
+        state.songs[song.id] = song
+        state.song_order.append(song.id)
+        songs.append(song)
+    state.persist_show()
+    await state.broadcast_show()
+    _ready_copy_sources[source_id] = _ready_copy_sources.get(source_id, 0) + len(songs)
+    asyncio.create_task(_run_ready_copies(source_id, [(s.id, r[1], r[2]) for s, r in zip(songs, ranges)]))
+    return songs
+
+
+async def _run_ready_copies(source_id: str, jobs: list[tuple[str, float, float]]) -> None:
+    loop = asyncio.get_event_loop()
+    for song_id, start, end in jobs:
+        try:
+            await _run_ready_copy(loop, source_id, song_id, start, end)
+        finally:
+            _ready_copy_sources[source_id] -= 1
+            if _ready_copy_sources[source_id] <= 0:
+                del _ready_copy_sources[source_id]
+
+
+async def _run_ready_copy(loop, source_id: str, song_id: str, start: float, end: float) -> None:
+    song = state.songs.get(song_id)
+    if song is None:
+        return
+
+    def on_progress(progress: float, message: str, song_id: str = song_id) -> None:
+        asyncio.run_coroutine_threadsafe(_report_progress(song_id, progress, message), loop)
+
+    try:
+        duration, _ = await asyncio.to_thread(processing.copy_song_range, source_id, song_id, start, end, on_progress)
+    except Exception as e:
+        log.exception("copying %s into %s failed", source_id, song_id)
+        # nothing usable was made; drop the half-built song
+        await _delete_pending_copied_song(song_id)
+        return
+    song = state.songs.get(song_id)
+    if song is None:  # deleted meanwhile
+        storage.delete_song(song_id)
+        return
+    song.status = SongStatus.READY
+    song.duration_seconds = duration
+    song.processing_progress = None
+    song.processing_message = None
+    song.processing_error = None
+    await state.save_and_broadcast_song(song)
+
+
+async def start_trim(song_id: str, start_seconds: float, end_seconds: float) -> Song:
     song = state.songs[song_id]
+    was = song.status
     song.status = SongStatus.PROCESSING
     song.processing_progress = 0.0
     song.processing_message = "reading audio"
     song.processing_error = None
     await state.save_and_broadcast_song(song)
-    asyncio.create_task(_run_trim(song_id, trim_start_seconds, trim_end_seconds))
+    asyncio.create_task(_run_trim(song_id, start_seconds, end_seconds, was))
     return song
 
 
-async def _run_trim(song_id: str, trim_start_seconds: float, trim_end_seconds: float) -> None:
+async def _run_trim(song_id: str, start_seconds: float, end_seconds: float, was: SongStatus) -> None:
+    """Trims a ready song (stems) or a recorded take (raw PCM); `was` is the status to return to."""
     loop = asyncio.get_event_loop()
 
     def on_progress(progress: float, message: str) -> None:
@@ -350,12 +464,16 @@ async def _run_trim(song_id: str, trim_start_seconds: float, trim_end_seconds: f
 
     song = state.songs[song_id]
     try:
-        duration, start = await asyncio.to_thread(
-            processing.trim_song, song_id, trim_start_seconds, trim_end_seconds, on_progress
-        )
+        if was == SongStatus.RECORDED:
+            duration, start, peaks = await asyncio.to_thread(processing.trim_recording, song_id, start_seconds, end_seconds)
+            await asyncio.to_thread(storage.save_loudness, song_id, peaks)
+        else:
+            duration, start = await asyncio.to_thread(
+                processing.trim_song, song_id, start_seconds, end_seconds, on_progress
+            )
     except Exception as e:
         # files are only swapped in on success, so the song is untouched; report why and make it usable again
-        song.status = SongStatus.READY
+        song.status = was
         song.processing_progress = None
         song.processing_message = None
         song.processing_error = f"trim failed: {e}"
@@ -366,7 +484,7 @@ async def _run_trim(song_id: str, trim_start_seconds: float, trim_end_seconds: f
         for n in song.timeline_notes
         if start <= n.time_seconds <= start + duration
     ]
-    song.status = SongStatus.READY
+    song.status = was
     song.duration_seconds = duration
     song.processing_progress = None
     song.processing_message = None

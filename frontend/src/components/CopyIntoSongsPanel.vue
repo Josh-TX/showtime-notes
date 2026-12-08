@@ -20,6 +20,7 @@ const store = useShowStore()
 const song = store.selectedSong!
 const songId = song.id
 const total = song.durationSeconds ?? 0
+const isReady = song.status === 'ready'
 const maxSeconds = store.show?.settings.processMaxSeconds ?? 30 * 60
 const busy = ref(false)
 const error = ref('')
@@ -57,9 +58,9 @@ function rowError(row: Row): string {
   const end = num(row.end)
   if (start === null) return 'Invalid start'
   if (end === null) return 'Invalid end'
-  if (end > total) return 'End is past the end of the take'
+  if (end > total) return `End is past the end of the ${isReady ? 'song' : 'take'}`
   if (end - start < MIN_SONG_SECONDS) return `Must be at least ${MIN_SONG_SECONDS} seconds`
-  if (end - start > maxSeconds) return `Must be at most ${maxSeconds / 60} minutes`
+  if (!isReady && end - start > maxSeconds) return `Must be at most ${maxSeconds / 60} minutes`
   return ''
 }
 const errors = computed(() => rows.value.map(rowError))
@@ -121,7 +122,7 @@ async function submit(): Promise<void> {
       </div>
       <button type="button" class="cancel-btn" @click="emit('close')">Cancel</button>
     </div>
-    <div class="info">Take length: {{ formatClock(total) }}. The take itself is not changed.</div>
+    <div class="info">{{ isReady ? 'Song' : 'Take' }} length: {{ formatClock(total) }}. The {{ isReady ? 'song' : 'take' }} itself is not changed.</div>
 
     <div class="rows">
       <div v-for="(row, i) in rows" :key="row.key" class="song-row" :style="{ borderLeftColor: rangeColor(i) }">
@@ -157,7 +158,7 @@ async function submit(): Promise<void> {
       <span v-else-if="overlapWarning" class="warn">{{ overlapWarning }}</span>
     </div>
     <div class="footer">
-      <span class="note">Each song is copied from the take and queued for processing</span>
+      <span class="note">{{ isReady ? 'Each song is cut from the existing song, no reprocessing' : 'Each song is copied from the take and queued for processing' }}</span>
       <button type="submit" :disabled="anyInvalid || busy || !rows.length">
         Create {{ rows.length }} Song{{ rows.length === 1 ? '' : 's' }}
       </button>

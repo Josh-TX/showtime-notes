@@ -19,7 +19,7 @@ const error = ref('')
 
 // number inputs: v-model.number yields '' when the field is empty/invalid
 const startInput = ref<number | ''>(0)
-const endInput = ref<number | ''>(0)
+const endInput = ref<number | ''>(Math.round(total * 1000) / 1000)
 
 function toSeconds(v: number | ''): number | null {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null
@@ -30,15 +30,15 @@ function formatClock(seconds: number): string {
   const s = (ms % 60000) / 1000
   return `${m}:${s < 10 ? '0' : ''}${s}`
 }
-// seconds removed from the start / end
+// kept range, in seconds from the start of the song
 const start = computed(() => toSeconds(startInput.value))
-const removeEnd = computed(() => toSeconds(endInput.value))
+const end = computed(() => toSeconds(endInput.value))
 
-// orange bars on the timeline; only non-zero trims are drawn
+// orange bars on the timeline (seconds removed from each side); only non-zero trims are drawn
 watch(
-  [start, removeEnd],
+  [start, end],
   ([s, e]) => {
-    ui.trimPreview = { start: s ?? 0, end: e ?? 0 }
+    ui.trimPreview = { start: s ?? 0, end: e === null ? 0 : Math.max(0, total - e) }
   },
   { immediate: true },
 )
@@ -53,23 +53,24 @@ function setStartToPosition(): void {
   startInput.value = round3(Math.min(total, Math.max(0, songPlayer.position)))
 }
 function setEndToPosition(): void {
-  endInput.value = round3(Math.min(total, Math.max(0, total - songPlayer.position)))
+  endInput.value = round3(Math.min(total, Math.max(0, songPlayer.position)))
 }
 
 const NOTHING_TO_TRIM = 'Nothing would be trimmed'
 
 const validation = computed<string>(() => {
-  if (start.value === null) return 'Invalid seconds from start'
-  if (removeEnd.value === null) return 'Invalid seconds from end'
-  if (start.value === 0 && removeEnd.value === 0) return NOTHING_TO_TRIM
-  if (total - start.value - removeEnd.value < MIN_TRIMMED_SECONDS) {
+  if (start.value === null) return 'Invalid start'
+  if (end.value === null) return 'Invalid end'
+  if (end.value > total) return 'End is past the end of the song'
+  if (start.value === 0 && end.value >= total) return NOTHING_TO_TRIM
+  if (end.value - start.value < MIN_TRIMMED_SECONDS) {
     return `Result must be at least ${MIN_TRIMMED_SECONDS} seconds`
   }
   return ''
 })
 
 const lostNotes = computed(() =>
-  validation.value ? 0 : noteTimes.filter((t) => t < start.value! || t > total - removeEnd.value!).length,
+  validation.value ? 0 : noteTimes.filter((t) => t < start.value! || t > end.value!).length,
 )
 
 async function submit(): Promise<void> {
@@ -77,10 +78,7 @@ async function submit(): Promise<void> {
   busy.value = true
   error.value = ''
   try {
-    await api.trimSong(songId, {
-      trimStartSeconds: start.value,
-      trimEndSeconds: removeEnd.value,
-    })
+    await api.trimSong(songId, { startSeconds: start.value!, endSeconds: end.value! })
     emit('close')
   } catch (err) {
     console.error(err)
@@ -102,12 +100,12 @@ async function submit(): Promise<void> {
     </div>
     <div class="original-duration">Original duration: {{ formatClock(total) }}</div>
     <div class="original-duration output-duration">
-      Output duration: {{ validation ? '—' : formatClock(total - start! - removeEnd!) }}
+      Output duration: {{ validation ? '—' : formatClock(end! - start!) }}
     </div>
 
     <div class="columns">
     <section>
-      <div class="heading">Trim start</div>
+      <div class="heading">New start</div>
       <div class="row">
         <span>Seconds from start</span>
         <input v-model.number="startInput" type="number" min="0" step="any" placeholder="seconds" />
@@ -116,9 +114,9 @@ async function submit(): Promise<void> {
     </section>
 
     <section>
-      <div class="heading">Trim end</div>
+      <div class="heading">New end</div>
       <div class="row">
-        <span>Seconds from end</span>
+        <span>Seconds from start</span>
         <input v-model.number="endInput" type="number" min="0" step="any" placeholder="seconds" />
       </div>
       <button type="button" class="pos-btn" @click="setEndToPosition">Set to playback position</button>

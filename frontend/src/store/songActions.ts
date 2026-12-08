@@ -12,10 +12,10 @@ export function canDuplicate(song: SongSummary): boolean {
 }
 
 export function canTrim(song: SongSummary): boolean {
-  return song.status === 'ready'
+  return song.status === 'ready' || song.status === 'recorded'
 }
 
-// recorded songs only get process / copy-into-songs; processed ones get duplicate / trim
+// recorded songs get process / copy-into-songs / trim; processed ones get duplicate / copy-into-songs / trim
 export function canProcess(song: SongSummary): boolean {
   const max = useShowStore().show?.settings.processMaxSeconds ?? 0
   return song.status === 'recorded' && (song.durationSeconds ?? 0) <= max
@@ -26,7 +26,12 @@ export function processTitle(song: SongSummary): string {
 }
 
 export function canCopyIntoSongs(song: SongSummary): boolean {
-  return song.status === 'recorded' && !!song.durationSeconds
+  return (song.status === 'recorded' || song.status === 'ready') && !!song.durationSeconds
+}
+
+export function copyIntoSongsTitle(song: SongSummary): string {
+  if (canCopyIntoSongs(song)) return ''
+  return song.status === 'syncing' ? 'Stop syncing to copy into songs' : 'Song must be recorded or ready to copy into songs'
 }
 
 export function duplicateTitle(song: SongSummary): string {
@@ -35,7 +40,7 @@ export function duplicateTitle(song: SongSummary): string {
 
 export function trimTitle(song: SongSummary): string {
   if (canTrim(song)) return ''
-  return song.status === 'syncing' ? 'Stop syncing to trim' : 'Song must be ready to trim'
+  return song.status === 'syncing' ? 'Stop syncing to trim' : 'Song must be recorded or ready to trim'
 }
 
 export async function renameSong(song: SongSummary): Promise<void> {

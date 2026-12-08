@@ -123,24 +123,26 @@ async def duplicate_song(song_id: str, body: DuplicateBody):
 
 
 class TrimBody(ApiModel):
-    trim_start_seconds: float | None = None  # seconds to remove from the start
-    trim_end_seconds: float | None = None  # seconds to remove from the end
+    start_seconds: float  # keep from here...
+    end_seconds: float  # ...to here (seconds from the start of the song)
 
 
 @router.post("/songs/{song_id}/trim")
 async def trim_song(song_id: str, body: TrimBody):
     song = _song_or_404(song_id)
-    if song.status != SongStatus.READY:
-        raise HTTPException(409, "only ready songs can be trimmed (stop syncing first)")
-    trim_start = body.trim_start_seconds or 0.0
-    trim_end = body.trim_end_seconds or 0.0
-    if trim_start < 0 or trim_end < 0:
-        raise HTTPException(400, "trim amounts must not be negative")
-    if trim_start == 0 and trim_end == 0:
+    if song.status not in (SongStatus.READY, SongStatus.RECORDED):
+        raise HTTPException(409, "only ready or recorded songs can be trimmed (stop syncing first)")
+    if recording.has_pending_copied_songs(song_id):
+        raise HTTPException(409, "cannot trim a take while songs copied from it are queued or processing")
+    total = song.duration_seconds or 0.0
+    if body.start_seconds < 0 or body.end_seconds > total + 0.001:
+        raise HTTPException(400, "range is outside the song")
+    end = min(body.end_seconds, total)
+    if body.start_seconds == 0 and end >= total - 0.001:
         raise HTTPException(400, "nothing to trim")
-    if (song.duration_seconds or 0.0) - trim_start - trim_end < processing.MIN_TRIMMED_SECONDS:
+    if end - body.start_seconds < processing.MIN_TRIMMED_SECONDS:
         raise HTTPException(400, f"trimmed song must be at least {processing.MIN_TRIMMED_SECONDS:g} seconds")
-    song = await recording.start_trim(song_id, trim_start, trim_end)
+    song = await recording.start_trim(song_id, body.start_seconds, end)
     return song.model_dump(by_alias=True)
 
 
@@ -177,10 +179,11 @@ class CopyIntoSongsBody(ApiModel):
 
 @router.post("/songs/{song_id}/copy-into-songs")
 async def copy_into_songs(song_id: str, body: CopyIntoSongsBody):
-    """Cut ranges of a recorded song into new songs, each queued for processing."""
+    """Cut ranges of a recorded song into new songs (each queued for processing), or of a ready song (sliced directly)."""
     song = _song_or_404(song_id)
-    if song.status != SongStatus.RECORDED:
-        raise HTTPException(409, "only recorded songs can be copied into songs")
+    if song.status not in (SongStatus.RECORDED, SongStatus.READY):
+        raise HTTPException(409, "only recorded or ready songs can be copied into songs (stop syncing first)")
+    ready = song.status == SongStatus.READY
     if not body.ranges:
         raise HTTPException(400, "no ranges")
     total = song.duration_seconds or 0.0
@@ -190,11 +193,10 @@ async def copy_into_songs(song_id: str, body: CopyIntoSongsBody):
             raise HTTPException(400, "range is outside the song")
         if length < processing.MIN_TRIMMED_SECONDS:
             raise HTTPException(400, f"each song must be at least {processing.MIN_TRIMMED_SECONDS:g} seconds")
-        if length > PROCESS_MAX_SECONDS:
+        if not ready and length > PROCESS_MAX_SECONDS:
             raise HTTPException(400, f"each song must be at most {PROCESS_MAX_SECONDS / 60:g} minutes")
-    new_songs = await recording.copy_into_songs(
-        song_id, [(r.name, r.start_seconds, min(r.end_seconds, total)) for r in body.ranges]
-    )
+    copy = recording.copy_ready_into_songs if ready else recording.copy_into_songs
+    new_songs = await copy(song_id, [(r.name, r.start_seconds, min(r.end_seconds, total)) for r in body.ranges])
     return [c.model_dump(by_alias=True) for c in new_songs]
 
 

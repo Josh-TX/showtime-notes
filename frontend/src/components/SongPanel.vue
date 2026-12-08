@@ -25,8 +25,8 @@ let nameTimer: number | undefined
 watch(
   () => store.selectedSong?.status,
   (status) => {
-    if (status !== 'ready') ui.trimming = false
-    if (status !== 'recorded') ui.copyingIntoSongs = false
+    if (status !== 'ready' && status !== 'recorded') ui.trimming = false
+    if (status !== 'recorded' && status !== 'ready') ui.copyingIntoSongs = false
   },
 )
 
@@ -130,12 +130,12 @@ async function toggleSync(): Promise<void> {
 <template>
   <div class="song-panel" v-if="store.selectedSong">
     <TrimSongPanel
-      v-if="ui.trimming && store.selectedSong.status === 'ready'"
+      v-if="ui.trimming && ['ready', 'recorded'].includes(store.selectedSong.status)"
       :key="store.selectedSong.id"
       @close="ui.trimming = false"
     />
     <CopyIntoSongsPanel
-      v-else-if="ui.copyingIntoSongs && store.selectedSong.status === 'recorded'"
+      v-else-if="ui.copyingIntoSongs && ['ready', 'recorded'].includes(store.selectedSong.status)"
       :key="store.selectedSong.id"
       @close="ui.copyingIntoSongs = false"
     />

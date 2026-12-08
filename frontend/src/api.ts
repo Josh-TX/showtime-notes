@@ -21,7 +21,7 @@ export const api = {
 
   renameSong: (id: string, name: string) => request<Song>('POST', `/songs/${id}/rename`, { name }),
   duplicateSong: (id: string, name: string) => request<Song>('POST', `/songs/${id}/duplicate`, { name }),
-  trimSong: (id: string, trim: { trimStartSeconds: number | null; trimEndSeconds: number | null }) =>
+  trimSong: (id: string, trim: { startSeconds: number; endSeconds: number }) =>
     request<Song>('POST', `/songs/${id}/trim`, trim),
   processSong: (id: string) => request<Song>('POST', `/songs/${id}/process`),
   cancelProcessing: (id: string) => request<void>('POST', `/songs/${id}/cancel-processing`),

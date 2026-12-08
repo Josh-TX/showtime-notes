@@ -131,6 +131,7 @@ export const useShowStore = defineStore('show', {
           id: song.id,
           name: song.name,
           status: song.status,
+          cancellableProcessing: song.cancellableProcessing,
           durationSeconds: song.durationSeconds,
         }
         if (idx >= 0) this.show.songs[idx] = summary
