@@ -619,6 +619,23 @@ onUnmounted(() => {
   overflow-y: hidden;
   position: relative;
 }
+/* Desktop: force a persistent, clickable scrollbar (Safari hides overlay bars until scroll) */
+@media (hover: hover) and (pointer: fine) {
+  .timeline-container::-webkit-scrollbar {
+    height: 14px;
+  }
+  .timeline-container::-webkit-scrollbar-track {
+    background: #111114;
+  }
+  .timeline-container::-webkit-scrollbar-thumb {
+    background: #55555e;
+    border-radius: 7px;
+    border: 3px solid #111114;
+  }
+  .timeline-container::-webkit-scrollbar-thumb:hover {
+    background: #77777f;
+  }
+}
 .timeline {
   position: relative;
   display: flex;
