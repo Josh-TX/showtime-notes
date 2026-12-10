@@ -7,7 +7,7 @@ from pydantic import Field
 from . import processing, recording, storage, sync_service
 from .audio_buffer import LIVE_PEAKS_PER_SECOND
 from .config import PROCESS_MAX_SECONDS, RECORDING_VIEW_SECONDS
-from .models import AcquireMode, ApiModel, FavoriteNote, NoteColor, Song, SongStatus, TimelineNote
+from .models import AcquireMode, ApiModel, FavoriteNote, HiddenVocalRange, NoteColor, Song, SongStatus, TimelineNote
 from .state import state
 
 router = APIRouter(prefix="/api")
@@ -198,6 +198,28 @@ async def copy_into_songs(song_id: str, body: CopyIntoSongsBody):
     copy = recording.copy_ready_into_songs if ready else recording.copy_into_songs
     new_songs = await copy(song_id, [(r.name, r.start_seconds, min(r.end_seconds, total)) for r in body.ranges])
     return [c.model_dump(by_alias=True) for c in new_songs]
+
+
+class HiddenVocalRangesBody(ApiModel):
+    ranges: list[HiddenVocalRange]
+
+
+@router.put("/songs/{song_id}/hidden-vocal-ranges")
+async def set_hidden_vocal_ranges(song_id: str, body: HiddenVocalRangesBody):
+    """Replaces the song's hidden vocal ranges (visual only). Ready songs only; end is clamped to the song length."""
+    song = _song_or_404(song_id)
+    if song.status != SongStatus.READY:
+        raise HTTPException(409, "only ready songs can have hidden vocal ranges (stop syncing first)")
+    total = song.duration_seconds or 0.0
+    ranges = []
+    for r in body.ranges:
+        end = min(r.end_seconds, total)
+        if r.start_seconds < 0 or end <= r.start_seconds:
+            raise HTTPException(400, "each range needs 0 <= start < end within the song")
+        ranges.append(HiddenVocalRange(start_seconds=r.start_seconds, end_seconds=end))
+    song.hidden_vocal_ranges = ranges
+    await state.save_and_broadcast_song(song)
+    return song.model_dump(by_alias=True)
 
 
 @router.delete("/songs/{song_id}")

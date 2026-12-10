@@ -34,6 +34,25 @@ export function copyIntoSongsTitle(song: SongSummary): string {
   return song.status === 'syncing' ? 'Stop syncing to copy into songs' : 'Song must be recorded or ready to copy into songs'
 }
 
+export function canHideVocals(song: SongSummary): boolean {
+  return song.status === 'ready' && !!song.durationSeconds
+}
+
+export function hideVocalsTitle(song: SongSummary): string {
+  if (canHideVocals(song)) return ''
+  return song.status === 'syncing' ? 'Stop syncing to hide vocal waves' : 'Song must be ready to hide vocal waves'
+}
+
+export async function hideVocals(song: SongSummary): Promise<void> {
+  if (!canHideVocals(song)) return
+  const store = useShowStore()
+  if (store.selectedSongId !== song.id) {
+    await store.selectSong(song.id)
+    await nextTick()
+  }
+  ui.hidingVocals = true
+}
+
 export function duplicateTitle(song: SongSummary): string {
   return canDuplicate(song) ? '' : 'Song must be ready to duplicate'
 }

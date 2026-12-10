@@ -44,6 +44,11 @@ export interface TimelineNote {
   color: NoteColor
 }
 
+export interface HiddenVocalRange {
+  startSeconds: number
+  endSeconds: number
+}
+
 export interface FavoriteNote {
   id: string
   text: string
@@ -57,6 +62,7 @@ export interface Song {
   durationSeconds: number | null
   freeNotes: string
   timelineNotes: TimelineNote[]
+  hiddenVocalRanges: HiddenVocalRange[]
   processingProgress: number | null
   processingMessage: string | null
   processingError: string | null

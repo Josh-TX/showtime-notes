@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { useShowStore } from '../store/show'
+import { ui } from '../store/ui'
 import { beginNoteDrag, noteDrag, addNoteDropHandler } from '../store/noteDrag'
 import NoteChip from './NoteChip.vue'
 import NoteContextMenu from './NoteContextMenu.vue'
@@ -132,6 +133,7 @@ function onContextMenu(e: MouseEvent, note: TimelineNote): void {
 function onTimelineContextMenu(e: MouseEvent): void {
   if (e.defaultPrevented) return // a note handled it
   e.preventDefault()
+  if (ui.hidingVocals) return // right-drag draws hide ranges instead
   openNewNoteMenu(e.clientX, e.clientY)
 }
 

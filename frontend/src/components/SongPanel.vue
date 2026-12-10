@@ -5,10 +5,11 @@ import { useShowStore } from '../store/show'
 import { duplicateModal as duplicateModalRef } from '../store/songActions'
 import { ui } from '../store/ui'
 import SongActionsMenu from './SongActionsMenu.vue'
-import { canCancelProcessing, canProcess, cancelProcessing, copyIntoSongs, processSong } from '../store/songActions'
+import { canCancelProcessing, canProcess, cancelProcessing, copyIntoSongs, hideVocals, processSong } from '../store/songActions'
 import DuplicateSongModal from './DuplicateSongModal.vue'
 import TrimSongPanel from './TrimSongPanel.vue'
 import CopyIntoSongsPanel from './CopyIntoSongsPanel.vue'
+import HideVocalsPanel from './HideVocalsPanel.vue'
 import SyncArrows from './SyncArrows.vue'
 import TimelineNotesPanel from './TimelineNotesPanel.vue'
 
@@ -27,6 +28,7 @@ watch(
   (status) => {
     if (status !== 'ready' && status !== 'recorded') ui.trimming = false
     if (status !== 'recorded' && status !== 'ready') ui.copyingIntoSongs = false
+    if (status !== 'ready') ui.hidingVocals = false
   },
 )
 
@@ -35,6 +37,7 @@ watch(
   () => {
     ui.trimming = false
     ui.copyingIntoSongs = false
+    ui.hidingVocals = false
     freeNotes.value = store.selectedSong?.freeNotes ?? ''
     recordingName.value = store.selectedSong?.name ?? ''
   },
@@ -139,6 +142,11 @@ async function toggleSync(): Promise<void> {
       :key="store.selectedSong.id"
       @close="ui.copyingIntoSongs = false"
     />
+    <HideVocalsPanel
+      v-else-if="ui.hidingVocals && store.selectedSong.status === 'ready'"
+      :key="store.selectedSong.id"
+      @close="ui.hidingVocals = false"
+    />
     <template v-else>
     <template v-if="store.selectedSong.status === 'recording'">
       <div class="recording-header">
@@ -170,6 +178,7 @@ async function toggleSync(): Promise<void> {
         <button class="sync-btn" @click="toggleSync">
           {{ isSynced ? 'Unsync' : 'Sync' }}
         </button>
+        <button v-if="store.selectedSong.status === 'ready'" class="sync-btn" @click="hideVocals(store.selectedSong)">Hide vocal waves</button>
         <template v-if="isSynced">
           <SyncArrows :color="syncColor" :size="16" />
           <span class="phase-badge" :style="{ color: syncColor, borderColor: syncColor }">

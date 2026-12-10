@@ -9,7 +9,10 @@ import {
   canCancelProcessing,
   copyIntoSongs,
   copyIntoSongsTitle,
+  canHideVocals,
   deleteSong,
+  hideVocals,
+  hideVocalsTitle,
   duplicateSong,
   duplicateTitle,
   processSong,
@@ -71,6 +74,7 @@ onUnmounted(() => {
       <template v-else>
         <button :disabled="!canDuplicate(song)" :title="duplicateTitle(song)" @click="run(duplicateSong)">Duplicate</button>
         <button class="copy" :disabled="!canCopyIntoSongs(song)" :title="copyIntoSongsTitle(song)" @click="run(copyIntoSongs)">Copy into songs</button>
+        <button class="hide-vocals" :disabled="!canHideVocals(song)" :title="hideVocalsTitle(song)" @click="run(hideVocals)">Hide vocal waves</button>
         <button class="trim" :disabled="!canTrim(song)" :title="trimTitle(song)" @click="run(trimSong)">Trim</button>
       </template>
       <button class="delete" @click="run(deleteSong)">Delete</button>
@@ -95,6 +99,7 @@ button {
   width: 100%;
   box-sizing: border-box;
   text-align: left;
+  white-space: nowrap;
   font-size: 0.92rem;
   padding: 0.45rem 0.8rem;
   background: none;
@@ -111,6 +116,9 @@ button:disabled {
 }
 .copy {
   color: #3ad0e8;
+}
+.hide-vocals {
+  color: #7b9bc9;
 }
 .delete {
   color: #e05050;

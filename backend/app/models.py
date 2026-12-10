@@ -62,6 +62,13 @@ class TimelineNote(ApiModel):
     color: NoteColor = "gray"
 
 
+class HiddenVocalRange(ApiModel):
+    """Seconds range where the vocal waveform is drawn dimmed (demucs mistook instruments for vocals); audio is untouched."""
+
+    start_seconds: float
+    end_seconds: float
+
+
 class FavoriteNote(ApiModel):
     id: str
     text: str
@@ -75,6 +82,7 @@ class Song(ApiModel):
     duration_seconds: float | None = None
     free_notes: str = ""
     timeline_notes: list[TimelineNote] = []
+    hidden_vocal_ranges: list[HiddenVocalRange] = []
     processing_progress: float | None = None  # 0-1, set while status == processing
     processing_message: str | None = None  # what's happening next, set while status == processing
     processing_error: str | None = None

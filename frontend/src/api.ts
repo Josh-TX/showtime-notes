@@ -27,6 +27,8 @@ export const api = {
   cancelProcessing: (id: string) => request<void>('POST', `/songs/${id}/cancel-processing`),
   copyIntoSongs: (id: string, ranges: { name: string; startSeconds: number; endSeconds: number }[]) =>
     request<Song[]>('POST', `/songs/${id}/copy-into-songs`, { ranges }),
+  setHiddenVocalRanges: (id: string, ranges: { startSeconds: number; endSeconds: number }[]) =>
+    request<Song>('PUT', `/songs/${id}/hidden-vocal-ranges`, { ranges }),
   deleteSong: (id: string) => request<void>('DELETE', `/songs/${id}`),
   reorderSongs: (songIds: string[]) => request<void>('POST', '/songs/reorder', { songIds }),
   setFreeNotes: (id: string, text: string) => request<Song>('PUT', `/songs/${id}/free-notes`, { text }),

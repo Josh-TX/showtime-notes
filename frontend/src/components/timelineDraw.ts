@@ -1,5 +1,5 @@
 // Tiling + waveform drawing shared by Timeline.vue (ready songs) and RecordingTimeline.vue (live recordings).
-import type { Waveform } from '../types'
+import type { HiddenVocalRange, Waveform } from '../types'
 
 export const PEAKS_PER_SECOND = 30
 export const WAVEFORM_LANE_HEIGHT = 120
@@ -8,6 +8,8 @@ const DOWNBEAT_ALPHA = 0.23
 // opaque equivalents of #4a9eff / #7a7a7a at 50% over the #050506 background
 const VOCALS_COLOR = '#4d6283'
 const NOVOCALS_COLOR = '#464240'
+// vocal bars inside a hidden range: the novocals warm-gray at ~45% over the background, still clearly not vocal-blue
+const HIDDEN_VOCALS_COLOR = '#222020'
 const LOUDNESS_COLOR = '#4d4d5a'
 // bars drawn slightly wider than their spacing so neighbors overlap (opaque, so no gaps or alpha buildup)
 const WAVEFORM_BAR_WIDTH_SCALE = 1.3
@@ -78,6 +80,7 @@ export function drawWaveformTile(
   heightPx: number,
   pixelsPerSecond: number,
   waveform: Waveform,
+  hiddenVocalRanges: HiddenVocalRange[] = [],
 ): void {
   const right = tile.left + tile.width
   const downbeatSet = new Set(waveform.downbeats)
@@ -100,15 +103,27 @@ export function drawWaveformTile(
   // bars overlap into the next tile by up to one bar width, so start a couple of bars early
   const first = Math.max(0, Math.floor(tile.left / step) - 2)
   const last = Math.ceil(right / step)
-  const drawPeaks = (peaks: number[], center: number, color: string) => {
+  const isHidden = (i: number) => {
+    const t = (i + 0.5) / PEAKS_PER_SECOND
+    return hiddenVocalRanges.some((r) => t >= r.startSeconds && t < r.endSeconds)
+  }
+  const drawPeaks = (peaks: number[], center: number, color: string, hiddenColor?: string) => {
     ctx.fillStyle = color
     for (let i = first; i <= last && i < peaks.length; i++) {
+      if (hiddenColor) ctx.fillStyle = isHidden(i) ? hiddenColor : color
       const h = Math.min(1, peaks[i]) * half
       ctx.fillRect(i * step, center - h, Math.max(1, step * WAVEFORM_BAR_WIDTH_SCALE), Math.max(1, h * 2))
     }
   }
-  drawPeaks(waveform.peaks.vocals, half, VOCALS_COLOR)
+  drawPeaks(waveform.peaks.vocals, half, VOCALS_COLOR, hiddenVocalRanges.length ? HIDDEN_VOCALS_COLOR : undefined)
   drawPeaks(waveform.peaks.novocals, WAVEFORM_LANE_HEIGHT + half, NOVOCALS_COLOR)
+  // a flat vocal-colored line through the middle of each hidden range, so it's clear the dimmed waves are overridden
+  ctx.fillStyle = VOCALS_COLOR
+  for (const r of hiddenVocalRanges) {
+    const x0 = Math.max(tile.left, Math.round(r.startSeconds * pixelsPerSecond))
+    const x1 = Math.min(right, Math.round(r.endSeconds * pixelsPerSecond))
+    if (x1 > x0) ctx.fillRect(x0, half, x1 - x0, 1)
+  }
 }
 
 // Appends contrast-stretched values to `out` for any raw peaks not yet processed. Each bar's scale depends only on

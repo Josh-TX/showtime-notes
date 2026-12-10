@@ -25,7 +25,7 @@ from .audio_buffer import RecordingWriter
 from .config import (
     CAPTURE_SR, DATA_DIR, MAX_GAP_PAD_SECONDS, MIN_FREE_DISK_BYTES, PROCESS_MAX_SECONDS, RECORDING_MAX_SECONDS,
 )
-from .models import Song, SongStatus, TimelineNote
+from .models import HiddenVocalRange, Song, SongStatus, TimelineNote
 from .state import state
 
 log = logging.getLogger(__name__)
@@ -367,6 +367,16 @@ def _notes_in_range(source: Song, start: float, end: float) -> list[TimelineNote
     ]
 
 
+def _hidden_ranges_in_range(source: Song, start: float, end: float) -> list[HiddenVocalRange]:
+    """Hidden vocal ranges clipped to [start, end] and shifted to the new song's time."""
+    out = []
+    for r in source.hidden_vocal_ranges:
+        lo, hi = max(r.start_seconds, start), min(r.end_seconds, end)
+        if hi > lo:
+            out.append(HiddenVocalRange(start_seconds=lo - start, end_seconds=hi - start))
+    return out
+
+
 _ready_copy_sources: dict[str, int] = {}  # ready source id -> slices still being written from it
 
 
@@ -390,6 +400,7 @@ async def copy_ready_into_songs(source_id: str, ranges: list[tuple[str, float, f
             status=SongStatus.PROCESSING,
             duration_seconds=end - start,
             timeline_notes=_notes_in_range(source, start, end),
+            hidden_vocal_ranges=_hidden_ranges_in_range(source, start, end),
             processing_progress=0.0,
             processing_message="waiting",
         )
@@ -484,6 +495,7 @@ async def _run_trim(song_id: str, start_seconds: float, end_seconds: float, was:
         for n in song.timeline_notes
         if start <= n.time_seconds <= start + duration
     ]
+    song.hidden_vocal_ranges = _hidden_ranges_in_range(song, start, start + duration)
     song.status = was
     song.duration_seconds = duration
     song.processing_progress = None

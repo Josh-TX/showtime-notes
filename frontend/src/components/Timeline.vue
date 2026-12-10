@@ -9,8 +9,9 @@ import TimelineNotes from './TimelineNotes.vue'
 import { PositionSmoother, type BarState } from './smoothing'
 import ScaleBar from './ScaleBar.vue'
 import { ui } from '../store/ui'
+import { rangeColor } from '../store/rangeColors'
 import { isPinchTouch, isZoomWheel, useTimelineZoom } from './useTimelineZoom'
-import { PEAKS_PER_SECOND, computeTiles, downsampleMax, drawLoudnessTile, drawWaveformTile, prepareTile, stretchLoudness } from './timelineDraw'
+import { PEAKS_PER_SECOND, WAVEFORM_LANE_HEIGHT, computeTiles, downsampleMax, drawLoudnessTile, drawWaveformTile, prepareTile, stretchLoudness } from './timelineDraw'
 
 const CONFIDENCE_BAR_ALPHA = 0.7
 const CONFIDENCE_BAR_BG_ALPHA = 0.03
@@ -76,6 +77,84 @@ const copyIntoSongsSpans = computed(() =>
   })),
 )
 
+// colored spans for the hide-vocal-waves panel, limited to the vocal lane at the top
+const hideVocalsSpans = computed(() =>
+  (ui.hideVocalsPreview ?? []).map((r) => ({
+    left: positionToLeft(r.start),
+    width: Math.max(2, (r.end - r.start) * pixelsPerSecond.value),
+    color: r.color,
+    open: r.open,
+    index: r.index,
+    start: r.start,
+    end: r.end,
+  })),
+)
+
+// Left-drag an edge of an existing range to move it
+let edgeDrag: { pointerId: number; index: number; field: 'start' | 'end' } | null = null
+function onEdgeDown(event: PointerEvent, index: number, field: 'start' | 'end'): void {
+  if (event.button !== 0) return
+  event.stopPropagation()
+  event.preventDefault()
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+  edgeDrag = { pointerId: event.pointerId, index, field }
+}
+function onEdgeMove(event: PointerEvent): void {
+  if (!edgeDrag || event.pointerId !== edgeDrag.pointerId) return
+  const rect = (event.currentTarget as HTMLElement).closest('.timeline')!.getBoundingClientRect()
+  const seconds = (event.clientX - rect.left - startWidthPx.value) / pixelsPerSecond.value
+  const span = hideVocalsSpans.value.find((s) => s.index === edgeDrag!.index)
+  if (!span) return
+  const minGap = 0.01
+  const value =
+    edgeDrag.field === 'start'
+      ? Math.min(span.end - minGap, Math.max(0, seconds))
+      : Math.max(span.start + minGap, Math.min(durationSeconds.value, seconds))
+  ui.hideVocalsEdit = { index: edgeDrag.index, field: edgeDrag.field, value }
+}
+function onEdgeUp(event: PointerEvent): void {
+  if (edgeDrag && event.pointerId === edgeDrag.pointerId) edgeDrag = null
+}
+
+// Right-click + drag (while the hide-vocal-waves panel is open) draws a new range
+let hideDrag: { pointerId: number; anchor: number } | null = null
+function hideSecondsFromEvent(event: PointerEvent): number {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const seconds = (event.clientX - rect.left - startWidthPx.value) / pixelsPerSecond.value
+  return Math.min(durationSeconds.value, Math.max(0, seconds))
+}
+function onHideDragDown(event: PointerEvent): void {
+  if (!ui.hidingVocals || event.button !== 2) return
+  event.preventDefault()
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+  const anchor = hideSecondsFromEvent(event)
+  hideDrag = { pointerId: event.pointerId, anchor }
+  ui.hideVocalsDrag = { start: anchor, end: anchor }
+}
+function onHideDragMove(event: PointerEvent): void {
+  if (!hideDrag || event.pointerId !== hideDrag.pointerId) return
+  const now = hideSecondsFromEvent(event)
+  ui.hideVocalsDrag = { start: Math.min(hideDrag.anchor, now), end: Math.max(hideDrag.anchor, now) }
+}
+function onHideDragUp(event: PointerEvent): void {
+  if (!hideDrag || event.pointerId !== hideDrag.pointerId) return
+  const range = ui.hideVocalsDrag
+  hideDrag = null
+  ui.hideVocalsDrag = null
+  if (event.type === 'pointerup' && range && (range.end - range.start) * pixelsPerSecond.value >= 3) {
+    ui.hideVocalsAdded.push(range)
+  }
+}
+const hideDragSpan = computed(() => {
+  const d = ui.hideVocalsDrag
+  if (!d) return null
+  return {
+    left: positionToLeft(d.start),
+    width: Math.max(2, (d.end - d.start) * pixelsPerSecond.value),
+    color: rangeColor(ui.hideVocalsRowCount),
+  }
+})
+
 function positionToLeft(position: number): number {
   return startWidthPx.value + position * pixelsPerSecond.value
 }
@@ -137,7 +216,7 @@ function drawWaveform(): void {
     if (waveform.loudness) {
       drawLoudnessTile(ctx, tile, pixelsPerSecond.value, displayLoudness(waveform.loudness), LOUDNESS_PEAKS_PER_SECOND)
     } else {
-      drawWaveformTile(ctx, tile, totalHeightPx.value, pixelsPerSecond.value, waveform)
+      drawWaveformTile(ctx, tile, totalHeightPx.value, pixelsPerSecond.value, waveform, store.selectedSong?.hiddenVocalRanges ?? [])
     }
   }
 }
@@ -361,6 +440,7 @@ function onSeekMove(event: PointerEvent): void {
 }
 
 watch(() => store.waveform, () => nextTick(drawWaveform))
+watch(() => store.selectedSong?.hiddenVocalRanges, () => nextTick(drawWaveform), { deep: true })
 watch(() => store.selectedSong?.id, () => {
   smoother.reset()
   playerStop()
@@ -485,6 +565,10 @@ onUnmounted(() => {
           v-if="store.selectedSong"
           class="timeline"
           :style="{ width: `${timelineWidthPx}px` }"
+          @pointerdown="onHideDragDown"
+          @pointermove="onHideDragMove"
+          @pointerup="onHideDragUp"
+          @pointercancel="onHideDragUp"
         >
           <div class="start-area" :style="{ width: `${startWidthPx}px` }"></div>
           <div class="wave-tiles" :style="{ width: `${canvasWidthPx}px`, height: `${totalHeightPx}px` }">
@@ -538,6 +622,31 @@ onUnmounted(() => {
             class="copy-into-songs-span"
             :class="span.open && `open-${span.open}`"
             :style="{ left: `${span.left}px`, width: `${span.width}px`, '--range-color': span.color }"
+          />
+          <div
+            v-for="(span, i) in hideVocalsSpans"
+            :key="`hideVocals${i}`"
+            class="copy-into-songs-span hide-vocals-span"
+            :class="span.open && `open-${span.open}`"
+            :style="{ left: `${span.left}px`, width: `${span.width}px`, height: `${WAVEFORM_LANE_HEIGHT}px`, '--range-color': span.color }"
+          >
+            <template v-if="!span.open">
+              <div
+                v-for="field in (['start', 'end'] as const)"
+                :key="field"
+                class="hide-edge"
+                :class="field"
+                @pointerdown="onEdgeDown($event, span.index, field)"
+                @pointermove="onEdgeMove"
+                @pointerup="onEdgeUp"
+                @pointercancel="onEdgeUp"
+              />
+            </template>
+          </div>
+          <div
+            v-if="hideDragSpan"
+            class="copy-into-songs-span hide-vocals-span"
+            :style="{ left: `${hideDragSpan.left}px`, width: `${hideDragSpan.width}px`, height: `${WAVEFORM_LANE_HEIGHT}px`, '--range-color': hideDragSpan.color }"
           />
           <div v-for="(left, i) in trimBarsLeftPx" :key="`trim${i}`" class="trim-bar" :style="{ left: `${left}px` }" />
           <div
@@ -705,6 +814,24 @@ onUnmounted(() => {
 .copy-into-songs-span.open-end {
   background: linear-gradient(to left, color-mix(in srgb, var(--range-color) 18%, transparent) 33.3%, transparent);
   border-left: none;
+}
+.hide-vocals-span {
+  bottom: auto;
+}
+.hide-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  cursor: ew-resize;
+  pointer-events: auto;
+  touch-action: none;
+}
+.hide-edge.start {
+  left: -8px;
+}
+.hide-edge.end {
+  right: -8px;
 }
 .trim-bar {
   position: absolute;
