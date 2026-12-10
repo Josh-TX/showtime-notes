@@ -72,6 +72,7 @@ const copyIntoSongsSpans = computed(() =>
     left: positionToLeft(r.start),
     width: Math.max(2, (r.end - r.start) * pixelsPerSecond.value),
     color: r.color,
+    open: r.open,
   })),
 )
 
@@ -462,19 +463,15 @@ onUnmounted(() => {
           @update:model-value="(v) => playerSetSpeed(parseInt(v) as PlayerSpeed)"
         />
       </div>
-      <div
+      <button
         v-if="isSynced"
+        type="button"
         class="acquire-range-btn"
-        :class="{ disabled: store.syncPhase !== 'acquiring' }"
-        role="button"
-        :aria-disabled="store.syncPhase !== 'acquiring'"
-        :tabindex="store.syncPhase === 'acquiring' ? 0 : -1"
+        :disabled="store.syncPhase !== 'acquiring'"
         @click="onAcquireRangeClick"
-        @keydown.enter.prevent="onAcquireRangeClick"
-        @keydown.space.prevent="onAcquireRangeClick"
       >
-        acquire in current range
-      </div>
+        Acquire in current range
+      </button>
     </div>
     <div class="timeline-outer">
       <div
@@ -539,6 +536,7 @@ onUnmounted(() => {
             v-for="(span, i) in copyIntoSongsSpans"
             :key="`copyIntoSongs${i}`"
             class="copy-into-songs-span"
+            :class="span.open && `open-${span.open}`"
             :style="{ left: `${span.left}px`, width: `${span.width}px`, '--range-color': span.color }"
           />
           <div v-for="(left, i) in trimBarsLeftPx" :key="`trim${i}`" class="trim-bar" :style="{ left: `${left}px` }" />
@@ -591,20 +589,8 @@ onUnmounted(() => {
 .acquire-range-btn {
   margin-left: auto;
   padding: 0.2rem 0.7rem;
-  border: 1px solid #e0c33e;
-  border-radius: 4px;
-  background: rgba(224, 195, 62, 0.07);
+  font-size: 0.8rem;
   color: #e0c33e;
-  font-weight: 600;
-  cursor: pointer;
-  user-select: none;
-}
-.acquire-range-btn:hover:not(.disabled) {
-  background: rgba(224, 195, 62, 0.16);
-}
-.acquire-range-btn.disabled {
-  opacity: 0.4;
-  cursor: default;
 }
 .timeline-outer {
   position: relative;
@@ -710,6 +696,15 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--range-color) 18%, transparent);
   border-left: 2px solid var(--range-color);
   border-right: 2px solid var(--range-color);
+}
+/* one edge only: solid for 1s, then fades out over 2s (of 3s total) */
+.copy-into-songs-span.open-start {
+  background: linear-gradient(to right, color-mix(in srgb, var(--range-color) 18%, transparent) 33.3%, transparent);
+  border-right: none;
+}
+.copy-into-songs-span.open-end {
+  background: linear-gradient(to left, color-mix(in srgb, var(--range-color) 18%, transparent) 33.3%, transparent);
+  border-left: none;
 }
 .trim-bar {
   position: absolute;

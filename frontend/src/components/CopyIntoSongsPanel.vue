@@ -7,6 +7,7 @@ import { rangeColor } from '../store/rangeColors'
 import { songPlayer } from '../audio/songPlayer'
 
 const MIN_SONG_SECONDS = 10
+const OPEN_FADE_SECONDS = 3 // 1s solid + 2s fade, see Timeline.vue
 
 interface Row {
   key: number
@@ -85,7 +86,12 @@ watch(
     ui.copyIntoSongsPreview = list.flatMap((r, i) => {
       const start = num(r.start)
       const end = num(r.end)
-      return start !== null && end !== null && end > start ? [{ start, end, color: rangeColor(i) }] : []
+      const color = rangeColor(i)
+      if (start !== null && end !== null) return end > start ? [{ start, end, color }] : []
+      // only one edge known: show a marker that fades out away from it
+      if (start !== null) return [{ start, end: start + OPEN_FADE_SECONDS, color, open: 'start' as const }]
+      if (end !== null) return [{ start: end - OPEN_FADE_SECONDS, end, color, open: 'end' as const }]
+      return []
     })
   },
   { deep: true, immediate: true },
@@ -133,20 +139,24 @@ async function submit(): Promise<void> {
           </div>
         </div>
         <section>
-          <div class="heading">Song start</div>
+          <div class="heading-row">
+            <div class="heading">Song start</div>
+            <button type="button" class="pos-btn" @click="setToPosition(row, 'start')">Set to playback position</button>
+          </div>
           <div class="field">
             <span>Seconds from start</span>
             <input v-model.number="row.start" type="number" min="0" step="any" placeholder="seconds" />
           </div>
-          <button type="button" class="pos-btn" @click="setToPosition(row, 'start')">Set to playback position</button>
         </section>
         <section>
-          <div class="heading">Song end</div>
+          <div class="heading-row">
+            <div class="heading">Song end</div>
+            <button type="button" class="pos-btn" @click="setToPosition(row, 'end')">Set to playback position</button>
+          </div>
           <div class="field">
             <span>Seconds from start</span>
             <input v-model.number="row.end" type="number" min="0" step="any" placeholder="seconds" />
           </div>
-          <button type="button" class="pos-btn" @click="setToPosition(row, 'end')">Set to playback position</button>
         </section>
         <button type="button" class="delete-btn" title="Remove this song" @click="removeRow(i)">✕</button>
       </div>
@@ -168,6 +178,10 @@ async function submit(): Promise<void> {
 
 <style scoped>
 .copy-into-songs-panel {
+  flex: 1;
+  padding: 0.8rem 1rem;
+  border: 2px solid #00e5ff;
+  border-radius: 8px;
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
@@ -225,7 +239,7 @@ async function submit(): Promise<void> {
   background: #16161a;
 }
 .name-col {
-  flex: 1 1 200px;
+  flex: 1 1 150px;
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
@@ -245,10 +259,16 @@ async function submit(): Promise<void> {
   color: #e05a5a;
 }
 section {
-  flex: 0 1 240px;
+  flex: 0 1 310px;
   display: flex;
   flex-direction: column;
-  gap: 0.1rem;
+  gap: 0.3rem;
+}
+.heading-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
 }
 .heading {
   font-weight: 600;
@@ -268,10 +288,6 @@ section {
   color: inherit;
   border: 1px solid #333;
   padding: 0.25rem 0.5rem;
-}
-.pos-btn {
-  align-self: flex-end;
-  margin-top: 0.3rem;
 }
 .delete-btn {
   margin-left: auto;

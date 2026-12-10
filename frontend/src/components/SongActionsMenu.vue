@@ -64,13 +64,13 @@ onUnmounted(() => {
       <button @click="run(renameSong)">Rename</button>
       <template v-if="song.status === 'recorded'">
         <button :disabled="!canProcess(song)" :title="processTitle(song)" @click="run(processSong)">Process</button>
-        <button class="trim" :disabled="!canCopyIntoSongs(song)" @click="run(copyIntoSongs)">Copy into songs</button>
+        <button class="copy" :disabled="!canCopyIntoSongs(song)" @click="run(copyIntoSongs)">Copy into songs</button>
         <button class="trim" :disabled="!canTrim(song)" :title="trimTitle(song)" @click="run(trimSong)">Trim</button>
       </template>
       <button v-else-if="canCancelProcessing(song)" @click="run(cancelProcessing)">Cancel processing</button>
       <template v-else>
         <button :disabled="!canDuplicate(song)" :title="duplicateTitle(song)" @click="run(duplicateSong)">Duplicate</button>
-        <button class="trim" :disabled="!canCopyIntoSongs(song)" :title="copyIntoSongsTitle(song)" @click="run(copyIntoSongs)">Copy into songs</button>
+        <button class="copy" :disabled="!canCopyIntoSongs(song)" :title="copyIntoSongsTitle(song)" @click="run(copyIntoSongs)">Copy into songs</button>
         <button class="trim" :disabled="!canTrim(song)" :title="trimTitle(song)" @click="run(trimSong)">Trim</button>
       </template>
       <button class="delete" @click="run(deleteSong)">Delete</button>
@@ -108,6 +108,9 @@ button:disabled {
 }
 .trim {
   color: #e8933a;
+}
+.copy {
+  color: #3ad0e8;
 }
 .delete {
   color: #e05050;

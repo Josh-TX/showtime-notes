@@ -14,7 +14,7 @@ export const ui = reactive({
   // copy-into-songs panel open for the selected (recorded) song
   copyingIntoSongs: false,
   // ranges (seconds from song start) while the copy-into-songs panel is open; null otherwise. Drawn as colored spans.
-  copyIntoSongsPreview: null as { start: number; end: number; color: string }[] | null,
+  copyIntoSongsPreview: null as { start: number; end: number; color: string; open?: 'start' | 'end' }[] | null,
 })
 
 query.addEventListener('change', (e) => {
