@@ -59,6 +59,19 @@ const timelineWidthPx = computed(() => startWidthPx.value + canvasWidthPx.value 
 const totalHeightPx = computed(() => viewportHeightPx.value)
 const tiles = computed(() => computeTiles(canvasWidthPx.value))
 
+// Time ticks along the bottom edge; interval widens when zoomed out so labels stay >= MIN_TICK_SPACING_PX apart
+const TICK_INTERVALS_SECONDS = [20, 60, 120, 300, 600]
+const MIN_TICK_SPACING_PX = 60
+const ticks = computed(() => {
+  const interval =
+    TICK_INTERVALS_SECONDS.find((i) => i * pixelsPerSecond.value >= MIN_TICK_SPACING_PX) ?? TICK_INTERVALS_SECONDS[TICK_INTERVALS_SECONDS.length - 1]
+  const result: { leftPx: number; label: string }[] = []
+  for (let t = interval; t <= durationSeconds.value; t += interval) {
+    result.push({ leftPx: Math.round(t * pixelsPerSecond.value), label: `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}` })
+  }
+  return result
+})
+
 const trimBarsLeftPx = computed(() => {
   const t = ui.trimPreview
   if (!t) return []
@@ -582,6 +595,9 @@ onUnmounted(() => {
               class="tile-canvas"
               :style="{ left: `${tile.left}px`, width: `${tile.width}px`, height: `${totalHeightPx}px` }"
             />
+            <div v-for="tick in ticks" :key="tick.leftPx" class="time-tick" :style="{ left: `${tick.leftPx}px` }">
+              <span class="time-tick-label">{{ tick.label }}</span>
+            </div>
           </div>
           <div class="end-area" :style="{ width: `${endWidthPx}px` }"></div>
           <div
@@ -749,6 +765,24 @@ onUnmounted(() => {
 .wave-tiles {
   flex: none;
   position: relative;
+}
+.time-tick {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 7px;
+  background: rgba(255, 255, 255, 0.5);
+  pointer-events: none;
+}
+.time-tick-label {
+  position: absolute;
+  bottom: 2px;
+  left: 4px;
+  line-height: 1;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.6);
+  white-space: nowrap;
+  user-select: none;
 }
 .tile-canvas {
   position: absolute;
