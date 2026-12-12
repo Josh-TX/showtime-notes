@@ -34,6 +34,7 @@ const viewportWidthPx = ref(400)
 const viewportHeightPx = ref(200)
 const scrollbarHeightPx = ref(0)
 const autoScroll = ref(true)
+const ZOOM_STEP = 1.25
 const displayPosition = ref<number | null>(null)
 const positionBars = ref<BarState[]>([])
 const smoother = new PositionSmoother()
@@ -315,7 +316,7 @@ function onContainerPointerDown(event: PointerEvent): void {
   if (event.target === containerEl.value) autoScroll.value = false
 }
 // Zoom pivots on the position bar when auto-scroll is driving the scroll; otherwise on the cursor/pinch center
-useTimelineZoom({
+const { zoomBy } = useTimelineZoom({
   containerEl,
   startWidthPx: () => startWidthPx.value,
   pixelsPerSecond: () => pixelsPerSecond.value,
@@ -487,6 +488,8 @@ onUnmounted(() => {
         <input type="checkbox" v-model="autoScroll" />
         auto-scroll
       </label>
+      <button type="button" class="zoom-btn" aria-label="zoom out" @click="zoomBy(ZOOM_STEP)"><svg viewBox="0 0 24 24" class="zoom-icon" aria-hidden="true"><circle cx="10" cy="10" r="6.5" /><path d="M7 10h6" /><path d="M15 15l6 6" /></svg></button>
+      <button type="button" class="zoom-btn" aria-label="zoom in" @click="zoomBy(1 / ZOOM_STEP)"><svg viewBox="0 0 24 24" class="zoom-icon" aria-hidden="true"><circle cx="10" cy="10" r="6.5" /><path d="M7 10h6M10 7v6" /><path d="M15 15l6 6" /></svg></button>
       <div v-if="playbackVisible" class="playback-controls">
         <button
           type="button"
@@ -910,6 +913,32 @@ onUnmounted(() => {
   font-size: 1.2rem;
   cursor: pointer;
   user-select: none;
+}
+.zoom-btn {
+  display: flex;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  opacity: 0.75;
+  cursor: pointer;
+}
+.auto-scroll + .zoom-btn {
+  margin-left: 0.5rem;
+}
+.zoom-btn:hover {
+  opacity: 1;
+}
+.zoom-btn:active {
+  transform: scale(0.92);
+}
+.zoom-icon {
+  width: 1.6rem;
+  height: 1.6rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
 }
 .auto-scroll input {
   width: 1.3rem;

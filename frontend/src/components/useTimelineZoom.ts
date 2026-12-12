@@ -29,7 +29,7 @@ export function isZoomWheel(event: WheelEvent): boolean {
 
 // Zooming = changing timelineWidthSeconds (seconds visible per container width). The time under the
 // cursor/pinch center stays put unless scrollIsDriven() says the scroll is managed elsewhere.
-export function useTimelineZoom(options: ZoomOptions): void {
+export function useTimelineZoom(options: ZoomOptions): { zoomBy: (factor: number) => void } {
   let pending: { time: number; focalX: number } | null = null
   let gestureStartSeconds = 0
 
@@ -102,6 +102,13 @@ export function useTimelineZoom(options: ZoomOptions): void {
     if (event.touches.length < 2) pinchStartDist = 0
   }
 
+  // Button zoom: factor < 1 zooms in (fewer seconds visible); pivots on container center
+  function zoomBy(factor: number): void {
+    const el = options.containerEl.value
+    if (!el) return
+    zoomTo(clientSettings.timelineWidthSeconds * factor, el.clientWidth / 2)
+  }
+
   onMounted(() => {
     const el = options.containerEl.value
     if (!el) return
@@ -126,4 +133,5 @@ export function useTimelineZoom(options: ZoomOptions): void {
     el.removeEventListener('gesturechange', onGestureChange)
     el.removeEventListener('gestureend', onGestureEnd)
   })
+  return { zoomBy }
 }
